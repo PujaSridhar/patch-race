@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Patch Race</title>
+<style>
+  :root {
+    --bg: #0d0f14; --panel: #151922; --panel2: #1b2030; --line: #262c3b;
+    --text: #e8ebf2; --muted: #8b93a7; --red: #ff5d6c; --green: #3ddc84;
+    --amber: #ffb547; --blue: #6ea8ff; --violet: #b18cff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  header { display: flex; align-items: center; gap: 18px; padding: 16px 24px;
+           border-bottom: 1px solid var(--line); }
+  .logo { font-weight: 800; font-size: 20px; letter-spacing: -.02em; }
+  .logo span { color: var(--green); }
+  .meta { color: var(--muted); font-size: 13px; }
+  .meta code { color: var(--text); font-family: var(--mono); }
+  .badge { font-size: 12px; padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line);
+           color: var(--muted); }
+  .badge.mock { color: var(--amber); border-color: #5a4320; background: #2a2112; }
+  .spacer { flex: 1; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 10px 18px;
+           cursor: pointer; background: var(--green); color: #06130b; }
+  button.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  main { padding: 20px 24px 40px; display: grid; gap: 18px; }
+  .top { display: grid; grid-template-columns: 1.3fr 1fr; gap: 18px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  .panel h2 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .08em;
+              color: var(--muted); font-weight: 600; }
+  pre { margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap;
+        word-break: break-word; }
+  #baseline { max-height: 190px; overflow: auto; color: #ffc2c8; }
+  .clock { display: flex; align-items: baseline; gap: 14px; }
+  #timer { font: 800 64px/1 var(--mono); letter-spacing: -.03em; }
+  #timer.green { color: var(--green); }
+  .stats { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 14px; }
+  .stat { background: var(--panel2); border-radius: 10px; padding: 10px 12px; }
+  .stat b { display: block; font: 700 20px/1.2 var(--mono); }
+  .stat small { color: var(--muted); font-size: 12px; }
+  #lanes { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+  .lane { background: var(--panel); border: 2px solid var(--line); border-radius: 14px; padding: 14px;
+          display: flex; flex-direction: column; gap: 8px; transition: border-color .2s, opacity .3s; }
+  .lane.writing { border-color: var(--blue); }
+  .lane.testing { border-color: var(--amber); }
+  .lane.red, .lane.rejected { border-color: var(--red); }
+  .lane.passed { border-color: var(--green); box-shadow: 0 0 0 4px #3ddc8433; }
+  .lane.stopped, .lane.failed, .lane.error { opacity: .5; }
+  .lane-head { display: flex; align-items: center; gap: 8px; }
+  .lane-name { font-weight: 700; }
+  .lane-model { color: var(--muted); font-size: 12px; font-family: var(--mono); }
+  .pill { margin-left: auto; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 99px;
+          background: var(--panel2); color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .writing .pill { color: var(--blue); } .testing .pill { color: var(--amber); }
+  .red .pill, .rejected .pill, .error .pill { color: var(--red); }
+  .passed .pill { color: #06130b; background: var(--green); }
+  .speed { display: flex; gap: 16px; align-items: baseline; }
+  .tps { font: 800 30px/1 var(--mono); color: var(--violet); }
+  .tps small { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .lane-sub { color: var(--muted); font-size: 12px; }
+  .stream { height: 170px; overflow: auto; background: #0a0c11; border-radius: 8px; padding: 8px;
+            color: #c9d1e3; font-size: 11.5px; }
+  .note { font-size: 12px; color: var(--red); min-height: 16px; }
+  #winner { display: none; border-color: #2b6a45; }
+  #winner.show { display: block; }
+  .win-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .win-head h3 { margin: 0; font-size: 18px; color: var(--green); }
+  .diff { background: #0a0c11; border-radius: 8px; padding: 10px; max-height: 360px; overflow: auto; }
+  .diff .add { color: var(--green); } .diff .del { color: var(--red); } .diff .hunk { color: var(--blue); }
+  .empty { color: var(--muted); }
+  @media (max-width: 900px) { .top { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Patch<span>Race</span></div>
+  <div class="meta"><code id="repo">…</code> · <code id="cmd">…</code></div>
+  <span class="badge" id="provider">…</span>
+  <div class="spacer"></div>
+  <button id="go">Start race</button>
+</header>
+<main>
+  <section class="top">
+    <div class="panel">
+      <h2>Failing tests (before)</h2>
+      <pre id="baseline" class="empty">Press Start race. Your tests run first, in a sandbox copy.</pre>
+    </div>
+    <div class="panel">
+      <h2>Time to green</h2>
+      <div class="clock"><div id="timer">0.00s</div><div class="meta" id="phase">ready</div></div>
+      <div class="stats">
+        <div class="stat"><b id="s-seq">–</b><small>same attempts one after another</small></div>
+        <div class="stat"><b id="s-tok">–</b><small>tokens generated</small></div>
+        <div class="stat"><b id="s-peak">–</b><small>fastest stream (tokens/s)</small></div>
+        <div class="stat"><b id="s-models">–</b><small>models that answered</small></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="winner">
+    <div class="win-head">
+      <h3 id="win-title">Green</h3>
+      <div class="spacer"></div>
+      <button id="apply">Apply fix to project</button>
+    </div>
+    <pre class="diff" id="diff"></pre>
+  </section>
+
+  <section id="lanes"></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let info = null, lanes = {}, t0 = null, timerOn = false, finished = null, peak = 0, tokTotal = {}, est = false;
+
+function fmt(s) { return s.toFixed(2) + "s"; }
+function tick() {
+  if (timerOn && t0 !== null) $("timer").textContent = fmt((performance.now() - t0) / 1000);
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+function laneCard(ev) {
+  const el = document.createElement("div");
+  el.className = "lane";
+  el.innerHTML = `
+    <div class="lane-head"><span class="lane-name">Lane ${ev.lane + 1} · ${ev.strategy}</span>
+      <span class="pill">waiting</span></div>
+    <div class="lane-model">model: ${ev.model}<span class="served"></span></div>
+    <div class="speed"><div class="tps">0 <small>tok/s</small></div>
+      <div class="lane-sub"><span class="toks">0</span> tokens · round <span class="round">1</span></div></div>
+    <pre class="stream"></pre>
+    <div class="note"></div>`;
+  $("lanes").appendChild(el);
+  return el;
+}
+
+function setStatus(el, cls, label) {
+  el.className = "lane " + cls;
+  el.querySelector(".pill").textContent = label;
+}
+
+function renderDiff(text) {
+  const out = $("diff");
+  out.innerHTML = "";
+  for (const line of text.split("\n")) {
+    const span = document.createElement("span");
+    if (line.startsWith("+") && !line.startsWith("+++")) span.className = "add";
+    else if (line.startsWith("-") && !line.startsWith("---")) span.className = "del";
+    else if (line.startsWith("@@")) span.className = "hunk";
+    span.textContent = line + "\n";
+    out.appendChild(span);
+  }
+}
+
+function updateTokens() {
+  const total = Object.values(tokTotal).reduce((a, b) => a + b, 0);
+  $("s-tok").textContent = (est ? "~" : "") + total.toLocaleString();
+  $("s-peak").textContent = peak ? (est ? "~" : "") + Math.round(peak).toLocaleString() : "–";
+}
+
+function handle(ev) {
+  const el = lanes[ev.lane];
+  switch (ev.type) {
+    case "race_start":
+      $("lanes").innerHTML = ""; lanes = {}; tokTotal = {}; peak = 0; est = false;
+      $("winner").classList.remove("show");
+      $("timer").classList.remove("green"); $("timer").textContent = "0.00s";
+      ["s-seq", "s-tok", "s-peak", "s-models"].forEach(id => $(id).textContent = "–");
+      $("phase").textContent = "running your tests…";
+      $("baseline").textContent = "Running tests…"; $("baseline").classList.add("empty");
+      $("go").disabled = true;
+      break;
+    case "baseline":
+      $("baseline").classList.remove("empty");
+      $("baseline").textContent = ev.output || "(no output)";
+      if (ev.passed) { $("phase").textContent = "tests already pass"; }
+      else { $("phase").textContent = "racing"; t0 = performance.now(); timerOn = true; }
+      break;
+    case "lane_start":
+      lanes[ev.lane] = laneCard(ev);
+      break;
+    case "lane_status":
+      if (!el) break;
+      if (ev.status === "writing") {
+        setStatus(el, "writing", "writing");
+        el.querySelector(".round").textContent = ev.round;
+        if (ev.round > 1) el.querySelector(".stream").textContent += `\n── round ${ev.round} ──\n`;
+      } else if (ev.status === "testing") setStatus(el, "testing", "running tests");
+      else if (ev.status === "red") { setStatus(el, "red", "still red"); el.querySelector(".note").textContent = "Tests still fail, trying again with the new error."; }
+      else if (ev.status === "rejected") { setStatus(el, "rejected", "rejected"); el.querySelector(".note").textContent = ev.note; }
+      else if (ev.status === "stopped") setStatus(el, "stopped", "stopped");
+      else if (ev.status === "failed") { setStatus(el, "failed", "gave up"); el.querySelector(".note").textContent = ev.note; }
+      else if (ev.status === "error") { setStatus(el, "error", "error"); el.querySelector(".note").textContent = ev.note; }
+      break;
+    case "token": {
+      if (!el) break;
+      const s = el.querySelector(".stream");
+      s.textContent += ev.text;
+      if (s.textContent.length > 6000) s.textContent = s.textContent.slice(-5000);
+      s.scrollTop = s.scrollHeight;
+      el.querySelector(".tps").firstChild.textContent = ev.tps.toLocaleString() + " ";
+      el.querySelector(".toks").textContent = ev.tokens.toLocaleString();
+      break;
+    }
+    case "lane_answer":
+      if (!el) break;
+      if (ev.estimated) est = true;
+      tokTotal[ev.lane + ":" + ev.round] = ev.tokens;
+      peak = Math.max(peak, ev.tps);
+      if (ev.tps) el.querySelector(".tps").firstChild.textContent = (ev.estimated ? "~" : "") + ev.tps.toLocaleString() + " ";
+      if (ev.served_by) el.querySelector(".served").textContent = " → " + ev.served_by;
+      updateTokens();
+      break;
+    case "winner":
+      timerOn = false;
+      $("timer").textContent = fmt(ev.seconds); $("timer").classList.add("green");
+      $("phase").textContent = "green ✓";
+      setStatus(lanes[ev.lane], "passed", "green");
+      $("win-title").textContent = `Green in ${fmt(ev.seconds)}: lane ${ev.lane + 1} (${ev.strategy}), round ${ev.round}`;
+      renderDiff(ev.diff);
+      $("winner").classList.add("show");
+      $("apply").disabled = false; $("apply").textContent = "Apply fix to project";
+      break;
+    case "applied":
+      $("apply").disabled = true; $("apply").textContent = "Applied to " + ev.files.join(", ");
+      break;
+    case "race_end":
+      timerOn = false;
+      if (!ev.fixed && !ev.already_green) { $("phase").textContent = "no passing fix this time"; }
+      $("s-seq").textContent = ev.sequential_seconds ? fmt(ev.sequential_seconds) : "–";
+      $("s-tok").textContent = (ev.tokens_estimated ? "~" : "") + ev.completion_tokens.toLocaleString();
+      $("s-models").textContent = ev.served_by.length ? ev.served_by.join(", ") : "–";
+      break;
+    case "fatal":
+      timerOn = false;
+      $("phase").textContent = "error";
+      $("baseline").textContent = ev.message; $("baseline").classList.remove("empty");
+      break;
+    case "idle":
+      $("go").disabled = false; $("go").textContent = "Race again";
+      break;
+  }
+}
+
+async function init() {
+  info = await (await fetch("/api/info")).json();
+  $("repo").textContent = info.name;
+  $("cmd").textContent = info.command;
+  $("provider").textContent = info.provider + " · " + info.lanes + " lanes";
+  if (info.mock) $("provider").classList.add("mock");
+  const es = new EventSource("/api/events");
+  es.onmessage = (m) => handle(JSON.parse(m.data));
+}
+$("go").onclick = async () => { $("go").disabled = true; await fetch("/api/race", { method: "POST" }); };
+$("apply").onclick = async () => { $("apply").disabled = true; await fetch("/api/apply", { method: "POST" }); };
+init();
+</script>
+</body>
+</html>

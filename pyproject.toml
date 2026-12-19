@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "patch-race"
+version = "0.1.0"
+description = "Race open models on Fireworks Nexus to a fix your own tests prove."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+patchrace = "patchrace.cli:main"
+
+[tool.setuptools]
+packages = ["patchrace"]
+
+[tool.setuptools.package-data]
+patchrace = ["static/*.html"]

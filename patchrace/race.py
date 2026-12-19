@@ -1,0 +1,298 @@
+"""The race: parallel fix attempts, each verified by the project's real tests."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Callable
+
+from . import workspace
+from .edits import EditError, apply_edits, parse_edits
+from .llm import Completion, LLMError, Stopped
+
+
+@dataclass
+class Strategy:
+    key: str
+    name: str
+    brief: str
+    temperature: float
+
+
+STRATEGIES = [
+    Strategy("surgeon", "Surgeon",
+             "Make the smallest possible change to the source that makes every failing test pass.", 0.2),
+    Strategy("root-cause", "Root cause",
+             "Work out the single underlying cause behind all the failures and fix that, once, properly.", 0.3),
+    Strategy("edge-cases", "Edge cases",
+             "Read every assertion in the failing tests and make sure signs, rounding, empty and boundary "
+             "inputs are all handled.", 0.5),
+    Strategy("rewrite", "Rewrite",
+             "Rewrite the faulty function cleanly from its docstring and the tests if that is simpler "
+             "than patching it.", 0.7),
+]
+
+SYSTEM_PROMPT = """You are one racer in Patch Race. Several engineers are fixing the same failing tests at the \
+same time. The first fix that makes the project's full test command pass wins, so be fast and be right.
+
+Your approach: {brief}
+
+Rules:
+- Change source code only. Never edit, delete or skip tests; edits to test files are rejected.
+- Answer with at most one short line of plan, then only edit blocks in exactly this format:
+
+FILE: relative/path/to/file.py
+<<<<<<< SEARCH
+lines copied exactly from the current file
+=======
+the new lines
+>>>>>>> REPLACE
+
+- SEARCH must match the original file character for character, including indentation.
+- Use as many blocks as you need. Do not wrap blocks in markdown fences."""
+
+USER_PROMPT = """Test command: {command}
+
+The tests fail with this output:
+{output}
+
+Project files:
+{context}"""
+
+RETRY_PROMPT = """Your edits were applied to the ORIGINAL files and the tests still fail:
+{output}
+
+Send a complete new set of edit blocks against the ORIGINAL files shown earlier."""
+
+REJECT_PROMPT = """Your answer could not be applied: {error}
+Send a complete new set of edit blocks against the ORIGINAL files shown earlier."""
+
+
+@dataclass
+class LaneResult:
+    lane: int
+    strategy: str
+    model: str
+    served_by: list = field(default_factory=list)
+    status: str = "waiting"          # waiting | writing | testing | retry | passed | failed | stopped | error
+    rounds: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    tokens_estimated: bool = False
+    model_seconds: float = 0.0
+    test_seconds: float = 0.0
+    peak_tokens_per_s: float = 0.0
+    finished_at: float = 0.0
+    note: str = ""
+
+
+@dataclass
+class RaceConfig:
+    repo: str
+    test_command: str
+    lanes: int = 4
+    models: list = field(default_factory=lambda: ["auto"])
+    rounds: int = 3
+    max_tokens: int = 8192
+    test_timeout: float = 90.0
+    apply: bool = False
+    save_report: bool = True
+    keep_winner: bool = False      # leave the winning sandbox in place so a UI can apply it later
+
+
+class Race:
+    def __init__(self, config: RaceConfig, client, emit: Callable[[dict], None]):
+        self.cfg = config
+        self.client = client
+        self.emit_fn = emit
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.winner: dict | None = None
+        self.results: list[LaneResult] = []
+        self.winner_copy = None
+        self.started = 0.0
+
+    def emit(self, kind: str, **data):
+        data["type"] = kind
+        data["t"] = round(time.perf_counter() - self.started, 3) if self.started else 0.0
+        self.emit_fn(data)
+
+    # ------------------------------------------------------------------ main
+    def run(self) -> dict:
+        cfg = self.cfg
+        repo = os.path.abspath(cfg.repo)
+        self.started = time.perf_counter()
+        self.emit("race_start", repo=repo, command=cfg.test_command, lanes=cfg.lanes,
+                  models=cfg.models, provider=getattr(self.client, "label", ""))
+
+        base = workspace.copy_project(repo)
+        try:
+            baseline = workspace.run_tests(base, cfg.test_command, cfg.test_timeout)
+            self.emit("baseline", passed=baseline.passed, output=baseline.output,
+                      seconds=round(baseline.seconds, 2))
+            if baseline.passed:
+                report = self._report(repo, baseline, None)
+                self.emit("race_end", **report["summary"])
+                return report
+            context = workspace.build_context(base, baseline.output)
+        finally:
+            workspace.remove_copy(base)
+
+        self.race_clock = time.perf_counter()
+        threads = []
+        for i in range(cfg.lanes):
+            strategy = STRATEGIES[i % len(STRATEGIES)]
+            model = cfg.models[i % len(cfg.models)]
+            res = LaneResult(lane=i, strategy=strategy.name, model=model)
+            self.results.append(res)
+            t = threading.Thread(target=self._lane, args=(res, strategy, repo, baseline.output, context),
+                                 daemon=True)
+            threads.append(t)
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        if self.winner and cfg.apply:
+            workspace.copy_back(self.winner["_copy"], repo, self.winner["files"])
+            self.emit("applied", files=self.winner["files"])
+        self.winner_copy = None
+        if self.winner:
+            copy = self.winner.pop("_copy")
+            if self.cfg.keep_winner and not cfg.apply:
+                self.winner_copy = copy
+            else:
+                workspace.remove_copy(copy)
+
+        report = self._report(repo, baseline, self.winner)
+        self.emit("race_end", **report["summary"])
+        return report
+
+    # ------------------------------------------------------------------ lane
+    def _lane(self, res: LaneResult, strategy: Strategy, repo: str, failure: str, context: str):
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT.format(brief=strategy.brief)},
+            {"role": "user", "content": USER_PROMPT.format(
+                command=self.cfg.test_command, output=failure, context=context)},
+        ]
+        self.emit("lane_start", lane=res.lane, strategy=strategy.name, model=res.model)
+        copy = None
+        try:
+            for round_no in range(1, self.cfg.rounds + 1):
+                if self.stop.is_set():
+                    raise Stopped()
+                res.rounds = round_no
+                res.status = "writing"
+                self.emit("lane_status", lane=res.lane, status="writing", round=round_no)
+
+                def on_token(piece, tokens, elapsed, _round=round_no):
+                    rate = tokens / elapsed if elapsed > 0.05 else 0.0
+                    self.emit("token", lane=res.lane, text=piece, tokens=tokens, tps=round(rate),
+                              round=_round)
+
+                comp: Completion = self.client.stream(
+                    messages, res.model, strategy.temperature, self.cfg.max_tokens,
+                    on_token, self.stop.is_set, tag=strategy.key)
+                res.prompt_tokens += comp.prompt_tokens
+                res.completion_tokens += comp.completion_tokens
+                res.tokens_estimated = res.tokens_estimated or comp.tokens_estimated
+                res.model_seconds += comp.seconds
+                res.peak_tokens_per_s = max(res.peak_tokens_per_s, comp.tokens_per_s)
+                if comp.served_by and comp.served_by not in res.served_by:
+                    res.served_by.append(comp.served_by)
+                self.emit("lane_answer", lane=res.lane, round=round_no, served_by=comp.served_by,
+                          tokens=comp.completion_tokens, estimated=comp.tokens_estimated,
+                          tps=round(comp.tokens_per_s), first_token_s=round(comp.first_token_s, 2),
+                          seconds=round(comp.seconds, 2))
+                messages.append({"role": "assistant", "content": comp.text})
+
+                if copy:
+                    workspace.remove_copy(copy)
+                copy = workspace.copy_project(repo)
+                try:
+                    changed = apply_edits(copy, parse_edits(comp.text))
+                except EditError as e:
+                    res.status = "retry"
+                    self.emit("lane_status", lane=res.lane, status="rejected", round=round_no, note=str(e))
+                    messages.append({"role": "user", "content": REJECT_PROMPT.format(error=e)})
+                    continue
+
+                if self.stop.is_set():
+                    raise Stopped()
+                res.status = "testing"
+                self.emit("lane_status", lane=res.lane, status="testing", round=round_no, files=changed)
+                run = workspace.run_tests(copy, self.cfg.test_command, self.cfg.test_timeout)
+                res.test_seconds += run.seconds
+                if run.passed:
+                    with self.lock:
+                        if self.winner is None:
+                            res.status = "passed"
+                            res.finished_at = time.perf_counter() - self.race_clock
+                            self.winner = {
+                                "lane": res.lane, "strategy": strategy.name, "model": res.model,
+                                "served_by": res.served_by, "round": round_no, "files": changed,
+                                "diff": workspace.diff_trees(repo, copy, changed),
+                                "seconds": round(res.finished_at, 2), "test_output": run.output,
+                                "_copy": copy,
+                            }
+                            copy = None
+                            self.stop.set()
+                            self.emit("winner", **{k: v for k, v in self.winner.items() if k != "_copy"})
+                            return
+                    raise Stopped()
+                res.status = "retry"
+                self.emit("lane_status", lane=res.lane, status="red", round=round_no, output=run.output)
+                messages.append({"role": "user", "content": RETRY_PROMPT.format(output=run.output)})
+
+            res.status = "failed"
+            res.note = f"no passing fix in {self.cfg.rounds} rounds"
+            self.emit("lane_status", lane=res.lane, status="failed", note=res.note)
+        except Stopped:
+            res.status = "stopped"
+            self.emit("lane_status", lane=res.lane, status="stopped")
+        except LLMError as e:
+            res.status = "error"
+            res.note = str(e)
+            self.emit("lane_status", lane=res.lane, status="error", note=str(e))
+        except Exception as e:  # keep one broken lane from killing the race
+            res.status = "error"
+            res.note = f"{type(e).__name__}: {e}"
+            self.emit("lane_status", lane=res.lane, status="error", note=res.note)
+        finally:
+            if res.finished_at == 0.0:
+                res.finished_at = time.perf_counter() - self.race_clock
+            if copy:
+                workspace.remove_copy(copy)
+
+    # ---------------------------------------------------------------- report
+    def _report(self, repo, baseline, winner) -> dict:
+        wall = time.perf_counter() - self.started
+        lanes = [asdict(r) for r in self.results]
+        total_out = sum(r.completion_tokens for r in self.results)
+        total_in = sum(r.prompt_tokens for r in self.results)
+        one_by_one = sum(r.model_seconds + r.test_seconds for r in self.results)
+        summary = {
+            "fixed": winner is not None,
+            "already_green": baseline.passed,
+            "wall_seconds": round(wall, 2),
+            "time_to_green": winner["seconds"] if winner else None,
+            "sequential_seconds": round(one_by_one, 2),
+            "prompt_tokens": total_in,
+            "completion_tokens": total_out,
+            "tokens_estimated": any(r.tokens_estimated for r in self.results),
+            "served_by": sorted({m for r in self.results for m in r.served_by}),
+            "provider": getattr(self.client, "label", ""),
+            "winner": {k: v for k, v in (winner or {}).items() if k != "_copy"} or None,
+        }
+        report = {"summary": summary, "lanes": lanes, "command": self.cfg.test_command,
+                  "baseline_output": baseline.output}
+        if self.cfg.save_report:
+            out_dir = os.path.join(repo, ".patchrace")
+            os.makedirs(out_dir, exist_ok=True)
+            path = os.path.join(out_dir, time.strftime("run-%Y%m%d-%H%M%S.json"))
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(report, f, indent=2, ensure_ascii=False)
+            summary["report_path"] = path
+        return report
