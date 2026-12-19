@@ -55,7 +55,11 @@ def config_from(args, apply=False) -> RaceConfig:
 
 
 def cmd_run(args) -> int:
-    client = make_client(args)
+    try:
+        client = make_client(args)
+    except LLMError as e:
+        print(f"{RED}{e}{RESET}", file=sys.stderr)
+        return 2
     width = {"n": 0}
 
     def printer(ev):

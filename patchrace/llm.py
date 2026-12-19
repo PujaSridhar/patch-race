@@ -20,6 +20,14 @@ class LLMError(Exception):
     pass
 
 
+class AuthError(LLMError):
+    """The key is missing or rejected. Retrying can't help, so the race stops at once."""
+
+
+KEY_HELP = ("Put your Fireworks API key (it starts with fw_) in the .env file in the patch-race folder, "
+            "on the line FIREWORKS_API_KEY=fw_..., then run `python3 -m patchrace check`.")
+
+
 class Stopped(Exception):
     """Raised when the race no longer needs this answer."""
 
@@ -50,8 +58,8 @@ def estimate_tokens(chars: int) -> int:
 
 class FireworksClient:
     def __init__(self, api_key: str, base_url: str | None = None, timeout: float = 180.0):
-        if not api_key:
-            raise LLMError("FIREWORKS_API_KEY is not set. Put your Nexus key in .env or run with --mock.")
+        if not api_key or api_key.strip() in {"fw_your_key_here", "fw_..."}:
+            raise AuthError("No Fireworks API key yet. " + KEY_HELP + " (Or add --mock to try it without a key.)")
         self.api_key = api_key
         self.base_url = (base_url or os.environ.get("FIREWORKS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
         self.timeout = timeout
@@ -86,6 +94,8 @@ class FireworksClient:
             if e.code == 400 and "stream_options" in detail:
                 body.pop("stream_options")
                 resp = self._request(body)
+            elif e.code in (401, 403):
+                raise AuthError(f"Fireworks rejected the API key (HTTP {e.code}). " + KEY_HELP) from None
             else:
                 raise LLMError(f"Fireworks returned HTTP {e.code}: {detail}") from None
         except urllib.error.URLError as e:

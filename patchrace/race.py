@@ -10,7 +10,7 @@ from typing import Callable
 
 from . import workspace
 from .edits import EditError, apply_edits, parse_edits
-from .llm import Completion, LLMError, Stopped
+from .llm import AuthError, Completion, LLMError, Stopped
 
 
 @dataclass
@@ -112,6 +112,7 @@ class Race:
         self.winner: dict | None = None
         self.results: list[LaneResult] = []
         self.winner_copy = None
+        self.fatal: Exception | None = None
         self.started = 0.0
 
     def emit(self, kind: str, **data):
@@ -154,6 +155,10 @@ class Race:
             t.start()
         for t in threads:
             t.join()
+        if self.fatal:
+            raise self.fatal
+        if self.results and all(r.status == "error" for r in self.results):
+            raise LLMError("every lane failed, first error: " + self.results[0].note)
 
         if self.winner and cfg.apply:
             workspace.copy_back(self.winner["_copy"], repo, self.winner["files"])
@@ -249,6 +254,12 @@ class Race:
             res.status = "failed"
             res.note = f"no passing fix in {self.cfg.rounds} rounds"
             self.emit("lane_status", lane=res.lane, status="failed", note=res.note)
+        except AuthError as e:
+            res.status = "error"
+            res.note = str(e)
+            self.fatal = e
+            self.stop.set()
+            self.emit("lane_status", lane=res.lane, status="error", note=str(e))
         except Stopped:
             res.status = "stopped"
             self.emit("lane_status", lane=res.lane, status="stopped")

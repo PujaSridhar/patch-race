@@ -14,6 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from patchrace.cli import load_dotenv, make_client  # noqa: E402
+from patchrace.llm import LLMError  # noqa: E402
 from patchrace.race import Race, RaceConfig  # noqa: E402
 
 
@@ -29,13 +30,19 @@ def main():
     p.add_argument("--mock", action="store_true")
     p.add_argument("--out", default="bench-results.json")
     args = p.parse_args()
-    client = make_client(args)
+    try:
+        client = make_client(args)
+    except LLMError as e:
+        sys.exit(f"Stopped: {e}")
 
     runs = []
     for i in range(args.runs):
         cfg = RaceConfig(repo=args.repo, test_command=args.test, lanes=args.lanes, rounds=args.rounds,
                          models=[m.strip() for m in args.models.split(",")], save_report=False)
-        s = Race(cfg, client, lambda ev: None).run()["summary"]
+        try:
+            s = Race(cfg, client, lambda ev: None).run()["summary"]
+        except LLMError as e:
+            sys.exit(f"Stopped: {e}")
         runs.append(s)
         status = f"green in {s['time_to_green']}s" if s["fixed"] else "no fix"
         print(f"run {i + 1}/{args.runs}: {status}, {s['completion_tokens']} tokens, "
