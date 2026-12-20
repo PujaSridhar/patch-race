@@ -96,14 +96,22 @@ def estimate_tokens(chars: int) -> int:
 
 
 def split_spec(spec: str, default_provider: str) -> tuple[str, str]:
-    """'gemini:gemini-2.5-flash' -> ('gemini', 'gemini-2.5-flash'); 'qwen2.5-coder:7b' -> (default, same)."""
+    """'gemini:gemini-2.5-flash' -> ('gemini', 'gemini-2.5-flash'); 'qwen2.5-coder:7b' -> (default, same).
+
+    An empty model, or "auto" (a Fireworks routing name some older .env files still carry), means the
+    provider's default model, except on Fireworks where "auto" is passed through.
+    """
     spec = spec.strip()
     head, sep, rest = spec.partition(":")
     if sep and head in PROVIDERS:
-        return head, rest or PROVIDERS[head].default_model
-    if spec in PROVIDERS:
-        return spec, PROVIDERS[spec].default_model
-    return default_provider, spec or PROVIDERS[default_provider].default_model
+        provider, model = head, rest
+    elif spec in PROVIDERS:
+        provider, model = spec, ""
+    else:
+        provider, model = default_provider, spec
+    if not model or (model == "auto" and provider != "fireworks"):
+        model = PROVIDERS[provider].default_model
+    return provider, model
 
 
 def _ollama_base(host: str) -> str:

@@ -13,6 +13,10 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(split_spec("gemini:gemini-2.5-flash", "ollama"), ("gemini", "gemini-2.5-flash"))
         self.assertEqual(split_spec("ollama:qwen2.5-coder:3b", "gemini"), ("ollama", "qwen2.5-coder:3b"))
 
+    def test_old_auto_setting_means_default_model_outside_fireworks(self):
+        self.assertEqual(split_spec("auto", "ollama"), ("ollama", "qwen2.5-coder:7b"))
+        self.assertEqual(split_spec("fireworks:auto", "ollama"), ("fireworks", "auto"))
+
     def test_provider_alone_or_empty_means_its_default_model(self):
         self.assertEqual(split_spec("gemini", "ollama")[0], "gemini")
         self.assertTrue(split_spec("", "ollama")[1])
