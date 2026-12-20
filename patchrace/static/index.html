@@ -130,7 +130,7 @@ function laneCard(ev) {
   el.innerHTML = `
     <div class="lane-head"><span class="lane-name">Lane ${ev.lane + 1} · ${ev.strategy}</span>
       <span class="pill">waiting</span></div>
-    <div class="lane-model">model: ${ev.model}<span class="served"></span></div>
+    <div class="lane-model">model: ${ev.model || "default"}<span class="served"></span></div>
     <div class="speed"><div class="tps">0 <small>tok/s</small></div>
       <div class="lane-sub"><span class="toks">0</span> tokens · round <span class="round">1</span></div></div>
     <pre class="stream"></pre>

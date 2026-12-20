@@ -8,7 +8,7 @@ It runs **free and offline by default** on local models through [Ollama](https:/
 Gemini, Fireworks AI or any OpenAI-compatible server can be added as extra lanes, and local and cloud
 lanes can race each other.
 
-<!-- Add a screenshot of the race view as docs/race-view.png and replace this line with: ![race view](docs/race-view.png) -->
+![Patch Race fixing demo/quick_cart in 19.66 s with a local 7B model](docs/race-view.png)
 
 ## Why
 
@@ -155,9 +155,12 @@ saves the runs to `bench-results.json`. The `--lanes 1` run is the one-attempt-a
 
 ### Results
 
-| Setup | Demo | Success | Median time to green |
-|---|---|---|---|
-| _add your runs here_ | | | |
+| Setup | Demo | Result |
+|---|---|---|
+| qwen2.5-coder:7b on a MacBook Air (Ollama), 2 lanes | `quick_cart` | green in 19.7 s, round 1, 198 tokens |
+| qwen2.5-coder:7b on a MacBook Air (Ollama), 2 lanes | `inr_invoice` | no fix in 3 rounds; the model repeated the same wrong answer, so this one needs a bigger model |
+
+Single runs so far; `scripts/bench.py` gives success rates over several runs.
 
 ## Limits
 
