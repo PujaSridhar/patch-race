@@ -157,8 +157,8 @@ saves the runs to `bench-results.json`. The `--lanes 1` run is the one-attempt-a
 
 | Setup | Demo | Result |
 |---|---|---|
-| qwen2.5-coder:7b on a MacBook Air (Ollama), 2 lanes | `quick_cart` | green in 19.7 s, round 1, 198 tokens |
-| qwen2.5-coder:7b on a MacBook Air (Ollama), 2 lanes | `inr_invoice` | no fix in 3 rounds; the model repeated the same wrong answer, so this one needs a bigger model |
+| qwen2.5-coder:7b on a Mac laptop (Ollama), 2 lanes | `quick_cart` | green in 19.7 s, round 1, 198 tokens |
+| qwen2.5-coder:7b on a Mac laptop (Ollama), 2 lanes | `inr_invoice` | no fix in 3 rounds; the model repeated the same wrong answer, so this one needs a bigger model |
 
 Single runs so far; `scripts/bench.py` gives success rates over several runs.
 
