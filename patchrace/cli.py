@@ -7,7 +7,7 @@ import sys
 import time
 
 from . import __version__
-from .llm import FireworksClient, LLMError, MockClient
+from .llm import PROVIDERS, LLMError, MockClient, Router, split_spec
 from .mock_answers import ANSWERS
 from .race import Race, RaceConfig
 
@@ -27,9 +27,17 @@ def load_dotenv(path: str = ".env") -> None:
 
 
 def make_client(args):
-    if args.mock:
+    if getattr(args, "mock", False):
         return MockClient(answers=ANSWERS)
-    return FireworksClient(os.environ.get("FIREWORKS_API_KEY", ""))
+    return Router(args.provider)
+
+
+def add_provider_args(p):
+    p.add_argument("--provider", choices=list(PROVIDERS), default=os.environ.get("PATCHRACE_PROVIDER", "ollama"),
+                   help="default provider for lanes (default: ollama, free local models)")
+    p.add_argument("--models", default=os.environ.get("PATCHRACE_MODELS", ""),
+                   help='comma-separated models given to lanes in turn; prefix one with a provider to mix, '
+                        'e.g. "qwen2.5-coder:7b,gemini:gemini-2.5-flash" (default: the provider\'s default model)')
 
 
 def add_race_args(p):
@@ -38,8 +46,7 @@ def add_race_args(p):
                    help='test command, e.g. "python -m pytest -x" or "npm test"')
     p.add_argument("--lanes", type=int, default=int(os.environ.get("PATCHRACE_LANES", 4)),
                    help="parallel fix attempts (default 4)")
-    p.add_argument("--models", default=os.environ.get("PATCHRACE_MODELS", "auto"),
-                   help='comma-separated model ids, given to lanes in turn (default "auto" = Nexus Auto)')
+    add_provider_args(p)
     p.add_argument("--rounds", type=int, default=3, help="attempts per lane, with test feedback (default 3)")
     p.add_argument("--max-tokens", type=int, default=8192)
     p.add_argument("--timeout", type=float, default=90.0, help="seconds allowed for one test run")
@@ -49,7 +56,7 @@ def add_race_args(p):
 def config_from(args, apply=False) -> RaceConfig:
     return RaceConfig(
         repo=args.repo, test_command=args.test_command, lanes=max(1, args.lanes),
-        models=[m.strip() for m in args.models.split(",") if m.strip()] or ["auto"],
+        models=[m.strip() for m in args.models.split(",") if m.strip()] or [""],
         rounds=max(1, args.rounds), max_tokens=args.max_tokens, test_timeout=args.timeout, apply=apply,
     )
 
@@ -116,21 +123,27 @@ def cmd_run(args) -> int:
 
 
 def cmd_check(args) -> int:
-    try:
-        client = FireworksClient(os.environ.get("FIREWORKS_API_KEY", ""))
-        comp = client.stream([{"role": "user", "content": "Reply with the single word: pong"}],
-                             args.model, 0.0, 512, lambda *a: None, lambda: False)
-    except LLMError as e:
-        print(f"{RED}{e}{RESET}")
-        return 2
-    print(f"{GREEN}OK{RESET}  answer={comp.text.strip()[:40]!r}  served_by={comp.served_by or '?'}  "
-          f"first_token={comp.first_token_s:.2f}s  total={comp.seconds:.2f}s")
-    return 0
+    router = Router(args.provider)
+    specs = [m.strip() for m in args.models.split(",") if m.strip()] or [""]
+    worst = 0
+    for spec in specs:
+        provider, model = split_spec(spec, args.provider)
+        name = f"{provider}:{model}"
+        try:
+            comp = router.stream([{"role": "user", "content": "Reply with the single word: pong"}],
+                                 spec, 0.0, 512, lambda *a: None, lambda: False)
+        except LLMError as e:
+            print(f"{RED}FAIL{RESET} {name}: {e}")
+            worst = 2
+            continue
+        print(f"{GREEN}OK{RESET}   {name}  answer={comp.text.strip()[:40]!r}  "
+              f"first token {comp.first_token_s:.2f}s, total {comp.seconds:.2f}s")
+    return worst
 
 
 def main(argv=None) -> int:
     load_dotenv()
-    parser = argparse.ArgumentParser(prog="patchrace", description="Race open models to a verified fix.")
+    parser = argparse.ArgumentParser(prog="patchrace", description="Race several models to a fix your own tests prove.")
     parser.add_argument("--version", action="version", version=f"patch-race {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -145,8 +158,8 @@ def main(argv=None) -> int:
     p_serve.add_argument("--no-browser", action="store_true")
     p_serve.set_defaults(func=lambda a: __import__("patchrace.server", fromlist=["serve"]).serve(a))
 
-    p_check = sub.add_parser("check", help="check that your Fireworks key works")
-    p_check.add_argument("--model", default=os.environ.get("PATCHRACE_MODELS", "auto").split(",")[0])
+    p_check = sub.add_parser("check", help="send one tiny prompt to each model to check the setup")
+    add_provider_args(p_check)
     p_check.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)

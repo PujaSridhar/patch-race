@@ -1,6 +1,15 @@
-"""Streaming chat client for Fireworks Nexus (OpenAI-compatible API), plus an offline mock.
+"""Streaming chat clients for OpenAI-compatible model servers, plus an offline mock.
 
-Only the Python standard library is used, so there is nothing to install.
+Providers (all speak the OpenAI chat-completions protocol):
+
+    ollama     local models on your machine, free, no key          (default)
+    gemini     Google Gemini through its OpenAI-compatible endpoint (GEMINI_API_KEY)
+    fireworks  Fireworks AI open models                             (FIREWORKS_API_KEY)
+    custom     any other OpenAI-compatible server: LM Studio, vLLM, Groq, OpenRouter ...
+               (PATCHRACE_BASE_URL, optional PATCHRACE_API_KEY)
+
+A lane's model can name its provider: "gemini:gemini-2.5-flash", "ollama:qwen2.5-coder:7b".
+A bare model name uses the default provider. Only the Python standard library is used.
 """
 from __future__ import annotations
 
@@ -13,19 +22,49 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable
 
-DEFAULT_BASE_URL = "https://api.fireworks.ai/inference/v1"
+
+@dataclass(frozen=True)
+class Provider:
+    name: str
+    label: str
+    base_url: str
+    key_envs: tuple = ()
+    default_model: str = ""
+    timeout: float = 180.0
+    key_help: str = ""
+
+
+PROVIDERS = {
+    "ollama": Provider(
+        "ollama", "Ollama (local)", "http://localhost:11434/v1",
+        default_model="qwen2.5-coder:7b", timeout=900.0),
+    "gemini": Provider(
+        "gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai",
+        key_envs=("GEMINI_API_KEY", "GOOGLE_API_KEY"), default_model="gemini-2.5-flash",
+        key_help="Create a free key in Google AI Studio and put it in .env as GEMINI_API_KEY=..."),
+    "fireworks": Provider(
+        "fireworks", "Fireworks AI", "https://api.fireworks.ai/inference/v1",
+        key_envs=("FIREWORKS_API_KEY",), default_model="glm-latest",
+        key_help="Put your Fireworks API key (it starts with fw_) in .env as FIREWORKS_API_KEY=fw_..."),
+    "custom": Provider(
+        "custom", "OpenAI-compatible server", "",
+        key_envs=("PATCHRACE_API_KEY",), default_model="",
+        key_help="Set PATCHRACE_BASE_URL (and PATCHRACE_API_KEY if the server needs one) in .env."),
+}
+
+PLACEHOLDER_KEYS = {"", "fw_your_key_here", "fw_...", "your_key_here", "your_gemini_key_here"}
 
 
 class LLMError(Exception):
     pass
 
 
-class AuthError(LLMError):
-    """The key is missing or rejected. Retrying can't help, so the race stops at once."""
+class FatalError(LLMError):
+    """Every lane would hit the same wall (no key, server down, model missing): stop the race."""
 
 
-KEY_HELP = ("Put your Fireworks API key (it starts with fw_) in the .env file in the patch-race folder, "
-            "on the line FIREWORKS_API_KEY=fw_..., then run `python3 -m patchrace check`.")
+class AuthError(FatalError):
+    pass
 
 
 class Stopped(Exception):
@@ -35,7 +74,7 @@ class Stopped(Exception):
 @dataclass
 class Completion:
     text: str = ""
-    served_by: str = ""          # model that actually answered (Nexus Auto reports it)
+    served_by: str = ""          # model that actually answered, as the server reports it
     prompt_tokens: int = 0
     completion_tokens: int = 0   # includes reasoning tokens when the model reports them
     tokens_estimated: bool = False
@@ -56,51 +95,91 @@ def estimate_tokens(chars: int) -> int:
     return max(1, round(chars / 3.8))
 
 
-class FireworksClient:
-    def __init__(self, api_key: str, base_url: str | None = None, timeout: float = 180.0):
-        if not api_key or api_key.strip() in {"fw_your_key_here", "fw_..."}:
-            raise AuthError("No Fireworks API key yet. " + KEY_HELP + " (Or add --mock to try it without a key.)")
+def split_spec(spec: str, default_provider: str) -> tuple[str, str]:
+    """'gemini:gemini-2.5-flash' -> ('gemini', 'gemini-2.5-flash'); 'qwen2.5-coder:7b' -> (default, same)."""
+    spec = spec.strip()
+    head, sep, rest = spec.partition(":")
+    if sep and head in PROVIDERS:
+        return head, rest or PROVIDERS[head].default_model
+    if spec in PROVIDERS:
+        return spec, PROVIDERS[spec].default_model
+    return default_provider, spec or PROVIDERS[default_provider].default_model
+
+
+def _ollama_base(host: str) -> str:
+    host = host if host.startswith("http") else "http://" + host
+    host = host.rstrip("/")
+    return host if host.endswith("/v1") else host + "/v1"
+
+
+class OpenAICompatClient:
+    def __init__(self, provider: str, api_key: str | None = None, base_url: str | None = None,
+                 timeout: float | None = None):
+        if provider not in PROVIDERS:
+            raise LLMError(f"unknown provider {provider!r}; use one of {', '.join(PROVIDERS)}")
+        p = PROVIDERS[provider]
+        self.provider = p
+        self.label = p.label
+        env_base = None
+        if provider == "ollama" and os.environ.get("OLLAMA_HOST"):
+            env_base = _ollama_base(os.environ["OLLAMA_HOST"])
+        elif provider == "custom":
+            env_base = os.environ.get("PATCHRACE_BASE_URL")
+        self.base_url = (base_url or env_base or p.base_url).rstrip("/")
+        if not self.base_url:
+            raise FatalError(f"No server address for {p.label}. {p.key_help}")
+        if api_key is None:
+            api_key = next((os.environ[k] for k in p.key_envs if os.environ.get(k)), "")
+        if p.key_envs and provider != "custom" and api_key.strip() in PLACEHOLDER_KEYS:
+            raise AuthError(f"No {p.label} API key yet. {p.key_help} "
+                            "(Or use --provider ollama to run free local models, or --mock.)")
         self.api_key = api_key
-        self.base_url = (base_url or os.environ.get("FIREWORKS_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-        self.timeout = timeout
-        self.label = "Fireworks Nexus"
+        self.timeout = timeout or p.timeout
 
     def _request(self, body: dict):
-        req = urllib.request.Request(
-            self.base_url + "/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream",
-                "User-Agent": "patch-race/0.1",
-            },
-            method="POST",
-        )
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
+                   "User-Agent": "patch-race/0.2"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        req = urllib.request.Request(self.base_url + "/chat/completions",
+                                     data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         return urllib.request.urlopen(req, timeout=self.timeout)
+
+    def _open(self, body: dict, model: str, should_stop: Callable[[], bool]):
+        waits = [3, 8, 15]   # free tiers rate-limit bursts; back off instead of failing the lane
+        while True:
+            try:
+                return self._request(body)
+            except urllib.error.HTTPError as e:
+                detail = e.read().decode("utf-8", "replace")[:500]
+                if e.code == 400 and "stream_options" in body:
+                    body = {k: v for k, v in body.items() if k != "stream_options"}
+                    continue
+                if e.code in (401, 403):
+                    raise AuthError(f"{self.label} rejected the API key (HTTP {e.code}). "
+                                    f"{self.provider.key_help}") from None
+                if e.code == 404 and self.provider.name == "ollama":
+                    raise FatalError(f"Ollama doesn't have the model {model!r}. "
+                                     f"Run `ollama pull {model}` and try again.") from None
+                if e.code == 404:
+                    raise FatalError(f"{self.label} doesn't know the model {model!r} (HTTP 404). "
+                                     f"Pick another with --models.") from None
+                if e.code in (429, 503) and waits and not should_stop():
+                    time.sleep(waits.pop(0))
+                    continue
+                raise LLMError(f"{self.label} returned HTTP {e.code}: {detail}") from None
+            except urllib.error.URLError as e:
+                if self.provider.name == "ollama":
+                    raise FatalError("Can't reach Ollama at " + self.base_url + ". Open the Ollama app "
+                                     "(or run `ollama serve`) and try again.") from None
+                raise LLMError(f"could not reach {self.label}: {e.reason}") from None
 
     def stream(self, messages, model: str, temperature: float, max_tokens: int,
                on_token: TokenCallback, should_stop: Callable[[], bool], tag: str = "") -> Completion:
-        body = {
-            "model": model, "messages": messages, "temperature": temperature,
-            "max_tokens": max_tokens, "stream": True,
-            "stream_options": {"include_usage": True},
-        }
+        body = {"model": model, "messages": messages, "temperature": temperature,
+                "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True}}
         start = time.perf_counter()
-        try:
-            resp = self._request(body)
-        except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")[:500]
-            if e.code == 400 and "stream_options" in detail:
-                body.pop("stream_options")
-                resp = self._request(body)
-            elif e.code in (401, 403):
-                raise AuthError(f"Fireworks rejected the API key (HTTP {e.code}). " + KEY_HELP) from None
-            else:
-                raise LLMError(f"Fireworks returned HTTP {e.code}: {detail}") from None
-        except urllib.error.URLError as e:
-            raise LLMError(f"could not reach Fireworks: {e.reason}") from None
-
+        resp = self._open(body, model, should_stop)
         out = Completion()
         chars = 0
         with resp:
@@ -117,6 +196,8 @@ class FireworksClient:
                     chunk = json.loads(data)
                 except json.JSONDecodeError:
                     continue
+                if chunk.get("error"):
+                    raise LLMError(f"{self.label} error: {str(chunk['error'])[:300]}")
                 if chunk.get("model"):
                     out.served_by = chunk["model"]
                 usage = chunk.get("usage")
@@ -126,7 +207,7 @@ class FireworksClient:
                 for choice in chunk.get("choices") or []:
                     delta = choice.get("delta") or {}
                     piece = delta.get("content") or ""
-                    thinking = delta.get("reasoning_content") or ""
+                    thinking = delta.get("reasoning_content") or delta.get("reasoning") or ""
                     if not (piece or thinking):
                         continue
                     if not out.first_token_s:
@@ -137,21 +218,61 @@ class FireworksClient:
                     # reasoning text is shown live too, so a thinking model never looks frozen
                     on_token(piece or thinking, estimate_tokens(chars), time.perf_counter() - start)
         out.seconds = time.perf_counter() - start
+        out.served_by = out.served_by or model
         if not out.completion_tokens:
             out.completion_tokens = estimate_tokens(chars)
             out.tokens_estimated = True
         return out
 
 
+class Router:
+    """Sends each lane to the provider its model spec names, creating clients on first use."""
+
+    def __init__(self, default_provider: str = "ollama"):
+        if default_provider not in PROVIDERS:
+            raise LLMError(f"unknown provider {default_provider!r}; use one of {', '.join(PROVIDERS)}")
+        self.default_provider = default_provider
+        self.clients: dict = {}
+        self.used: list = []
+
+    @property
+    def label(self) -> str:
+        names = self.used or [self.default_provider]
+        return " + ".join(PROVIDERS[n].label for n in names)
+
+    def client(self, provider: str) -> OpenAICompatClient:
+        if provider not in self.clients:
+            self.clients[provider] = OpenAICompatClient(provider)
+            if provider not in self.used:
+                self.used.append(provider)
+        return self.clients[provider]
+
+    def prepare(self, specs) -> None:
+        """Create every client up front so a missing key fails before the race starts."""
+        for spec in specs:
+            self.client(split_spec(spec, self.default_provider)[0])
+
+    def stream(self, messages, model, temperature, max_tokens, on_token, should_stop, tag=""):
+        provider, name = split_spec(model, self.default_provider)
+        comp = self.client(provider).stream(messages, name, temperature, max_tokens,
+                                            on_token, should_stop, tag=tag)
+        if provider != self.default_provider and not comp.served_by.startswith(provider + ":"):
+            comp.served_by = f"{provider}:{comp.served_by}"
+        return comp
+
+
 @dataclass
 class MockClient:
-    """Plays back canned answers so the UI and the sandbox can be tried without a key.
+    """Plays back canned answers so the UI and the sandbox can be tried without any model.
 
     Every number it reports is labelled as simulated in the UI and the CLI.
     """
     answers: dict = field(default_factory=dict)   # strategy key -> list of answers (one per round)
     tokens_per_s: tuple = (650, 1100)
     label: str = "MOCK (no model calls)"
+
+    def prepare(self, specs) -> None:
+        pass
 
     def stream(self, messages, model, temperature, max_tokens, on_token, should_stop, tag="") -> Completion:
         strategy = tag

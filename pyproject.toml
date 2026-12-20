@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patch-race"
-version = "0.1.0"
-description = "Race open models on Fireworks Nexus to a fix your own tests prove."
+version = "0.2.0"
+description = "Race several models to a fix your own tests prove. Free by default with local Ollama models."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }

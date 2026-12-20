@@ -10,7 +10,7 @@ from typing import Callable
 
 from . import workspace
 from .edits import EditError, apply_edits, parse_edits
-from .llm import AuthError, Completion, LLMError, Stopped
+from .llm import Completion, FatalError, LLMError, Stopped
 
 
 @dataclass
@@ -93,7 +93,7 @@ class RaceConfig:
     repo: str
     test_command: str
     lanes: int = 4
-    models: list = field(default_factory=lambda: ["auto"])
+    models: list = field(default_factory=lambda: [""])   # "" = the provider's default model
     rounds: int = 3
     max_tokens: int = 8192
     test_timeout: float = 90.0
@@ -124,6 +124,8 @@ class Race:
     def run(self) -> dict:
         cfg = self.cfg
         repo = os.path.abspath(cfg.repo)
+        if hasattr(self.client, "prepare"):
+            self.client.prepare(cfg.models)        # a missing key fails here, before any work
         self.started = time.perf_counter()
         self.emit("race_start", repo=repo, command=cfg.test_command, lanes=cfg.lanes,
                   models=cfg.models, provider=getattr(self.client, "label", ""))
@@ -254,7 +256,7 @@ class Race:
             res.status = "failed"
             res.note = f"no passing fix in {self.cfg.rounds} rounds"
             self.emit("lane_status", lane=res.lane, status="failed", note=res.note)
-        except AuthError as e:
+        except FatalError as e:
             res.status = "error"
             res.note = str(e)
             self.fatal = e

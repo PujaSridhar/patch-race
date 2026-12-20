@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from patchrace.cli import load_dotenv, make_client  # noqa: E402
-from patchrace.llm import LLMError  # noqa: E402
+from patchrace.llm import PROVIDERS, LLMError  # noqa: E402
 from patchrace.race import Race, RaceConfig  # noqa: E402
 
 
@@ -26,7 +26,9 @@ def main():
     p.add_argument("--runs", type=int, default=5)
     p.add_argument("--lanes", type=int, default=4)
     p.add_argument("--rounds", type=int, default=3)
-    p.add_argument("--models", default=os.environ.get("PATCHRACE_MODELS", "auto"))
+    p.add_argument("--provider", choices=list(PROVIDERS), default=os.environ.get("PATCHRACE_PROVIDER", "ollama"))
+    p.add_argument("--models", default=os.environ.get("PATCHRACE_MODELS", ""),
+                   help='comma-separated, e.g. "qwen2.5-coder:7b,gemini:gemini-2.5-flash"')
     p.add_argument("--mock", action="store_true")
     p.add_argument("--out", default="bench-results.json")
     args = p.parse_args()
@@ -38,7 +40,8 @@ def main():
     runs = []
     for i in range(args.runs):
         cfg = RaceConfig(repo=args.repo, test_command=args.test, lanes=args.lanes, rounds=args.rounds,
-                         models=[m.strip() for m in args.models.split(",")], save_report=False)
+                         models=[m.strip() for m in args.models.split(",") if m.strip()] or [""],
+                         save_report=False)
         try:
             s = Race(cfg, client, lambda ev: None).run()["summary"]
         except LLMError as e:
@@ -51,7 +54,7 @@ def main():
     greens = [r["time_to_green"] for r in runs if r["fixed"]]
     result = {
         "provider": getattr(client, "label", ""), "repo": args.repo, "lanes": args.lanes,
-        "rounds": args.rounds, "models": args.models, "runs": len(runs),
+        "rounds": args.rounds, "models": args.models or "provider default", "runs": len(runs),
         "fixed": len(greens), "success_rate": round(len(greens) / len(runs), 2) if runs else 0,
         "median_time_to_green_s": round(statistics.median(greens), 2) if greens else None,
         "worst_time_to_green_s": max(greens) if greens else None,

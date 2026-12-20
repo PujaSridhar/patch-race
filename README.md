@@ -1,43 +1,31 @@
 # Patch Race
 
-**Red test in, verified fix out, in seconds.** Patch Race sends one failing test suite to several
-open models on Fireworks Nexus at the same time, applies each proposed fix in its own sandbox, runs
-your real tests on it, and hands back the first fix the tests prove. Built for the Fireworks
-Ultra-fast Buildathon (Indie track, open-weight models only).
+**Red test in, verified fix out.** Patch Race gives one failing test suite to several model "lanes"
+at the same time. Each lane proposes a fix, the fix is applied in its own sandbox copy of the project,
+your real tests run on it, and the first fix your tests prove wins.
 
-<!-- TODO: save a screenshot of the race view as docs/race-view.png, then replace this line with: ![race view](docs/race-view.png) -->
+It runs **free and offline by default** on local models through [Ollama](https://ollama.com).
+Gemini, Fireworks AI or any OpenAI-compatible server can be added as extra lanes, and local and cloud
+lanes can race each other.
 
-## Who it's for and why
+<!-- Add a screenshot of the race view as docs/race-view.png and replace this line with: ![race view](docs/race-view.png) -->
 
-A red test blocks a merge. For a developer, the fix is often small, but getting to it means
-switching context, reading the traceback, trying something, re-running the suite and trying again.
-Coding assistants help, but they hand you a *suggestion* that you still have to check.
+## Why
 
-Patch Race changes the unit of output from "a suggestion" to "a patch that already passed your
-tests":
+A red test blocks a merge. The fix is often small, but getting there means reading the traceback,
+guessing, re-running the suite and guessing again. Coding assistants give you a *suggestion* that you
+still have to check. Patch Race changes the output to *a patch that has already passed your tests*:
 
-- **Several approaches at once.** Each lane takes a different approach (smallest change, root
-  cause, edge cases, clean rewrite), so one wrong guess doesn't cost a whole round trip.
-- **Your tests are the judge.** Nothing counts as fixed until your own test command passes in a
-  sandbox copy of the project. Your project is not touched unless you press Apply (or pass `--apply`).
-- **It can't cheat.** Edits to test files (`test_*.py`, `tests/`, `*.test.ts`, `conftest.py` …)
-  are rejected, and so are edits that point outside the project.
-- **Speed is the feature.** Retrying with the new failure output is only worth it when each
-  attempt takes seconds. Fireworks' ultra-fast open-model inference makes the loop
-  *write → test → read failure → rewrite* fast enough to watch live.
-
-### What it saves (with the assumptions spelled out)
-
-| | Number | Source |
-|---|---|---|
-| Median time to green on `demo/inr_invoice` (4 lanes) | **TODO_FILL s** | `scripts/bench.py`, 5 runs, see Results |
-| Same attempts run one after another | **TODO_FILL s** | same runs (`sequential_seconds`) |
-| Success rate | **TODO_FILL / 5** | same runs |
-
-Assumption for the team-level estimate: a team that hits 10 red builds a week, where each one
-costs a developer about 15 minutes of context switching, loses 2.5 hours a week. Patch Race won't
-fix every failure, so the honest claim is "the share of those 15-minute detours that become a
-one-click Apply", which is the success rate above on bugs like these.
+- **Several approaches at once.** Each lane takes a different approach (smallest change, root cause,
+  edge cases, clean rewrite), so one wrong guess doesn't cost a whole round trip.
+- **Your tests decide.** Nothing counts as fixed until your own test command passes in a sandbox copy.
+  Your project isn't touched unless you press Apply (or pass `--apply`).
+- **It can't cheat.** Edits to test files (`test_*.py`, `tests/`, `*.test.ts`, `conftest.py` …) are
+  rejected, and so are edits that point outside the project or quote code that isn't in the file.
+- **It learns from failure.** A lane whose fix is still red gets the new failure output and tries again,
+  up to `--rounds` times.
+- **No lock-in, no bill.** Small local coder models are often enough for focused bugs, and racing
+  several attempts makes up for any one of them being wrong.
 
 ## How it works
 
@@ -54,35 +42,28 @@ your tests ──► run once in a sandbox ──► failure output + source fil
    first lane whose tests pass wins → diff → Apply
 ```
 
-- **Model calls:** Fireworks' OpenAI-compatible endpoint (`https://api.fireworks.ai/inference/v1`),
-  streaming, model `auto` (Nexus Auto). With no Anthropic or OpenAI key connected, Nexus Auto only
-  uses Fireworks open-weight models, and Fireworks turns on Ultra-fast for eligible open-weight
-  calls. The `model` field of every response names the model that actually served the turn;
-  Patch Race shows it on each lane and in the report.
-- **Pin models instead:** `--models glm-latest,auto` hands lanes models in turn.
-- **Edit format:** models answer with SEARCH/REPLACE blocks. A block whose SEARCH text isn't in the
-  file is rejected, so a model can't "fix" code it never read.
-- **Sandbox:** every attempt runs in a fresh temporary copy of the project (without `.git`,
-  `node_modules`, virtualenvs). Tests have a timeout (`--timeout`, default 90 s).
+- **Models:** every provider is reached through the OpenAI chat-completions protocol with streaming,
+  so the race view shows tokens per second and the model that served each lane.
+- **Edit format:** models answer with SEARCH/REPLACE blocks; a block whose SEARCH text isn't in the
+  file is rejected.
+- **Sandbox:** each attempt runs in a fresh temporary copy of the project (without `.git`,
+  `node_modules` or virtualenvs), with a timeout on the tests (`--timeout`, default 90 s).
 - **No dependencies:** standard-library Python only. The web view is one HTML file served locally.
 
-## Run it
+## Quick start (free, on your laptop)
 
-Needs Python 3.9+. Nothing to install.
+Needs Python 3.9+ and [Ollama](https://ollama.com/download).
 
 ```bash
+ollama pull qwen2.5-coder:7b          # about 4.7 GB; use qwen2.5-coder:3b on an 8 GB machine
 git clone https://github.com/PujaSridhar/patch-race && cd patch-race
-cp .env.example .env            # then paste your Fireworks key into .env
-python3 -m patchrace check      # one tiny call: prints the model that answered and the latency
-```
-
-Race in the browser (the demo view):
-
-```bash
+python3 -m patchrace check            # one tiny prompt to each model: prints latency
 python3 -m patchrace serve --repo demo/inr_invoice --test "python3 -m unittest"
 ```
 
-Race in the terminal, then write the fix into the project:
+The last command opens the race view in your browser. Press **Start race**.
+
+Terminal only, then write the fix into the project:
 
 ```bash
 python3 -m patchrace run --repo demo/inr_invoice --test "python3 -m unittest"
@@ -93,37 +74,53 @@ On your own project, pass your own test command, for example
 `--repo ~/code/myapp --test "python -m pytest -x tests/test_orders.py"` or `--test "npm test"`.
 Patch Race runs that command on your machine, the same as running your tests yourself.
 
-**No key?** Add `--mock` to replay canned answers on `demo/inr_invoice`. The UI labels this mode
-"MOCK (no model calls)" and every token count as an estimate. Mock mode exists so judges can see
-the sandbox, the race view and the test-file guard without an account; the results below come from
-real Fireworks runs.
+**No models at all?** Add `--mock` to replay canned answers on `demo/inr_invoice`. The view is labelled
+"MOCK (no model calls)" and every number in it is simulated; it's there to show the sandbox, the race
+view and the test-file guard.
+
+### Choosing models
+
+| Setup | Command |
+|---|---|
+| One local model, four strategies (default) | `--models qwen2.5-coder:7b` |
+| Two local models | `--models qwen2.5-coder:7b,qwen2.5-coder:3b` |
+| Local vs Gemini free tier | `--models qwen2.5-coder:7b,gemini:gemini-2.5-flash` (needs `GEMINI_API_KEY`) |
+| Gemini only | `--provider gemini` |
+| Fireworks AI | `--provider fireworks --models glm-latest` (needs `FIREWORKS_API_KEY`) |
+| LM Studio, vLLM, Groq, OpenRouter … | `--provider custom` with `PATCHRACE_BASE_URL` (and `PATCHRACE_API_KEY`) |
+
+Models are given to lanes in turn. Keys and defaults can live in a `.env` file; see `.env.example`.
+Cloud model names change over time, so check your provider's current list if one is refused.
+
+**Local tips.** Ollama answers several lanes at once when it has memory to spare (`OLLAMA_NUM_PARALLEL`);
+otherwise lanes queue and the race just takes longer. For projects larger than the demos, start Ollama
+with a bigger context window, e.g. `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, so the source files fit.
 
 ### Options
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--provider` | `ollama` | default provider: `ollama`, `gemini`, `fireworks`, `custom` |
+| `--models` | provider default | comma-separated models, given to lanes in turn |
 | `--lanes` | 4 | parallel attempts |
 | `--rounds` | 3 | attempts per lane, each with the latest test failure |
-| `--models` | `auto` | comma-separated model ids, given to lanes in turn |
 | `--timeout` | 90 | seconds allowed for one test run |
 | `--max-tokens` | 8192 | per answer (thinking models need room) |
 | `--apply` | off | write the winning fix into the project (`run` only; the web view has a button) |
 
-Every run writes a JSON report to `<project>/.patchrace/`: baseline failure, each lane's tokens,
-tokens per second, models that served it, time to green and the winning diff.
+Every run writes a JSON report to `<project>/.patchrace/`: the baseline failure, each lane's tokens,
+tokens per second, the models that served it, time to green and the winning diff.
 
 ## Demo projects
 
-- `demo/inr_invoice` — Indian rupee formatting for invoices. `format_inr` uses western 3-digit
-  grouping (`₹100,000.00`) instead of lakh/crore grouping (`₹1,00,000.00`) and mangles negative
-  amounts. 4 of 7 tests fail.
-- `demo/upi_split` — splitting a bill in paise and building UPI payment links. Four bugs across two
+- `demo/inr_invoice`: Indian rupee formatting for invoices. `format_inr` uses western 3-digit grouping
+  (`₹100,000.00`) instead of lakh/crore grouping (`₹1,00,000.00`) and mangles negative amounts.
+  4 of 7 tests fail.
+- `demo/upi_split`: splitting a bill in paise and building UPI payment links. Four bugs across two
   files: float rounding in `to_paise`, leftover paise dropped, UPI IDs with dots rejected, amounts
   without two decimals. 5 of 5 tests fail. (Mock mode has no canned answers for this one.)
 
-## Results
-
-Reproduce with your own key:
+## Benchmark
 
 ```bash
 python3 scripts/bench.py --repo demo/inr_invoice --test "python3 -m unittest" --runs 5
@@ -131,8 +128,14 @@ python3 scripts/bench.py --repo demo/upi_split  --test "python3 -m unittest" --r
 python3 scripts/bench.py --repo demo/inr_invoice --test "python3 -m unittest" --runs 5 --lanes 1
 ```
 
-TODO_FILL: paste the JSON summaries here (success rate, median and worst time to green, tokens,
-models that served).
+Each prints success rate, median and worst time to green, tokens and the models that answered, and
+saves the runs to `bench-results.json`. The `--lanes 1` run is the one-attempt-at-a-time baseline.
+
+### Results
+
+| Setup | Demo | Success | Median time to green |
+|---|---|---|---|
+| _add your runs here_ | | | |
 
 ## Limits
 
@@ -140,11 +143,11 @@ models that served).
 - Flaky tests can crown a wrong fix or hide a right one; run the suite twice before trusting a
   borderline result.
 - Context is capped at about 60,000 characters of source, starting with files named in the failure.
-  Very large projects should pass a narrower test command so the traceback points at the right files.
+  For big projects, pass a narrower test command so the traceback points at the right files.
+- Small local models solve focused bugs far more often than design-level ones.
 - The test-file guard goes by file names. A fix could still weaken behaviour the tests don't cover,
   so read the diff before Apply. That's why Apply is a separate step.
-- Your test command runs locally with your permissions, the same as running it yourself. Only race
-  on code you trust.
+- Your test command runs locally with your permissions. Only race on code you trust.
 
 ## Tests
 
@@ -152,18 +155,13 @@ models that served).
 python3 -m unittest discover -s tests -t .
 ```
 
-Covers edit parsing, whitespace-tolerant matching, the test-file and path guards, a full mock race
-(verified fix, project untouched until apply, a cheating lane rejected), and an already-green project.
-
-## Built with
-
-- **Fireworks Nexus** (Nexus Auto, open-weight models, Ultra-fast) for every model call at runtime.
-- Coding agents: TODO_FILL (see SUBMISSION.md).
-- Python standard library; no paid APIs besides Fireworks.
+Covers edit parsing, whitespace-tolerant matching, the test-file and path guards, provider and model
+parsing, clear failures for a missing key or a stopped Ollama, a full mock race (verified fix, project
+untouched until Apply, a cheating lane rejected) and an already-green project.
 
 ## Author
 
 Puja Sridhar, AI engineer in Bengaluru. Patch Race adds automated code repair to her work on agent
-tracing (Agent Black Box), model fine-tuning and LLM agents.
+tracing, model fine-tuning and LLM agents.
 
 MIT licensed.
