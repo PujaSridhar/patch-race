@@ -67,7 +67,7 @@ the whole file, from its first line to its last
 - Write out every line of each file you change, not only the changed part. Nothing after the last fence."""
 
 USER_PROMPT = """Test command: {command}
-
+{checks}
 The tests fail with this output:
 {output}
 
@@ -81,6 +81,21 @@ Send a complete new answer, in the same format, against the ORIGINAL files shown
 
 REJECT_PROMPT = """That answer could not be applied: {error}
 Send a complete new answer, in exactly the required format, against the ORIGINAL files shown earlier."""
+
+def failing_checks(output: str, limit: int = 12) -> str:
+    """The assertion lines from the test output, listed up front so a small model sees every
+    expectation it has to meet, not only the first one."""
+    keys = ("AssertionError", "assert ", "Expected", "expected", "!=", "Error:")
+    lines = []
+    for line in output.splitlines():
+        line = line.strip()
+        if line and any(k in line for k in keys) and not line.startswith(("File ", "Traceback")):
+            if line not in lines:
+                lines.append(line[:300])
+    if not lines:
+        return ""
+    return "\nFailing checks (every one must pass):\n" + "\n".join("- " + l for l in lines[:limit]) + "\n"
+
 
 WHOLE_FILE_LIMIT = 12_000   # chars of editable source under which whole-file answers are used
 
@@ -101,7 +116,7 @@ class LaneResult:
     peak_tokens_per_s: float = 0.0
     finished_at: float = 0.0
     note: str = ""
-    history: list = field(default_factory=list)   # one entry per round: outcome, note, answer excerpt
+    history: list = field(default_factory=list)   # one entry per round: outcome, note, the model's answer
 
 
 @dataclass
@@ -208,6 +223,7 @@ class Race:
             fmt = "whole" if editable and size <= WHOLE_FILE_LIMIT else "search"
         if fmt == "whole":
             names = ", ".join(editable) if editable else "the source files shown (not tests)"
+            self.default_path = editable[0] if len(editable) == 1 else None
             return WHOLE_RULES.format(editable=names), "whole"
         return SEARCH_RULES, "search"
 
@@ -217,7 +233,8 @@ class Race:
             {"role": "system", "content": SYSTEM_PROMPT.format(brief=strategy.brief,
                                                                format_rules=self.format_rules)},
             {"role": "user", "content": USER_PROMPT.format(
-                command=self.cfg.test_command, output=failure, context=context)},
+                command=self.cfg.test_command, checks=failing_checks(failure), output=failure,
+                context=context)},
         ]
         # Only the latest attempt and its feedback are carried into the next round, so the prompt
         # stays the same size every round (small local models silently drop the start otherwise).
@@ -252,13 +269,14 @@ class Race:
                           tps=round(comp.tokens_per_s), first_token_s=round(comp.first_token_s, 2),
                           seconds=round(comp.seconds, 2))
                 last_answer = comp.text
-                excerpt = comp.text[:1500]
+                excerpt = comp.text[:20000]   # kept whole in the report, for `patchrace last`
 
                 if copy:
                     workspace.remove_copy(copy)
                 copy = workspace.copy_project(repo)
                 try:
-                    changed = apply_edits(copy, parse_edits(comp.text))
+                    changed = apply_edits(copy, parse_edits(
+                        comp.text, default_path=getattr(self, "default_path", None)))
                 except EditError as e:
                     res.status = "retry"
                     res.history.append({"round": round_no, "outcome": "rejected", "note": str(e),
@@ -295,7 +313,9 @@ class Race:
                     raise Stopped()
                 res.status = "retry"
                 res.history.append({"round": round_no, "outcome": "red", "files": changed,
-                                    "note": run.output[-800:], "answer": excerpt})
+                                    "note": failing_checks(run.output).strip() or run.output[-800:],
+                                    "diff": workspace.diff_trees(repo, copy, changed)[:20000],
+                                    "answer": excerpt})
                 self.emit("lane_status", lane=res.lane, status="red", round=round_no, output=run.output)
                 messages = base_messages + [
                     {"role": "assistant", "content": last_answer},

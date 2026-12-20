@@ -78,9 +78,14 @@ def cmd_run(args) -> int:
     except LLMError as e:
         print(f"{RED}{e}{RESET}", file=sys.stderr)
         return 2
-    width = {"n": 0}
+    import threading
+    print_lock = threading.Lock()
 
     def printer(ev):
+        with print_lock:
+            _print_event(ev)
+
+    def _print_event(ev):
         kind = ev["type"]
         t = f"{DIM}{ev['t']:6.2f}s{RESET}"
         if kind == "race_start":
@@ -157,6 +162,52 @@ def cmd_check(args) -> int:
     return worst
 
 
+def cmd_last(args) -> int:
+    """Show what every lane answered in the latest run and why it failed."""
+    import glob
+    import json
+    reports = sorted(glob.glob(os.path.join(args.repo, ".patchrace", "run-*.json")))
+    if not reports:
+        print(f"No runs saved in {os.path.join(args.repo, '.patchrace')} yet.")
+        return 1
+    with open(reports[-1], encoding="utf-8") as f:
+        rep = json.load(f)
+    s = rep["summary"]
+    print(f"{BOLD}{os.path.basename(reports[-1])}{RESET}  provider {s.get('provider')}  "
+          f"format {rep.get('edit_format')}  fixed {s.get('fixed')}  wall {s.get('wall_seconds')}s")
+    for lane in rep["lanes"]:
+        print(f"\n{BOLD}Lane {lane['lane'] + 1} ({lane['strategy']}){RESET}  model {lane['model'] or 'default'} "
+              f"→ {', '.join(lane['served_by']) or '-'}  status {lane['status']}  "
+              f"tokens {lane['completion_tokens']}  peak {round(lane['peak_tokens_per_s'])} tok/s")
+        if lane.get("note"):
+            print(f"  note: {lane['note']}")
+        for h in lane.get("history", []):
+            colour = GREEN if h["outcome"] == "green" else RED
+            print(f"  {colour}round {h['round']}: {h['outcome']}{RESET}  files: {', '.join(h.get('files', [])) or '-'}")
+            note = (h.get("note") or "").strip()
+            if note:
+                for line in note.splitlines()[-args.lines:]:
+                    print(f"    {DIM}{line}{RESET}")
+            diff = (h.get("diff") or "").strip()
+            if diff:
+                lines = diff.splitlines()
+                print(f"    change it made ({len(lines)} diff lines):")
+                for line in lines[:args.lines * 2]:
+                    print(f"    | {line}")
+                if len(lines) > args.lines * 2:
+                    print(f"    | ... ({len(lines) - args.lines * 2} more lines; --lines N shows more)")
+                continue
+            answer = (h.get("answer") or "").strip()
+            if answer:
+                lines = answer.splitlines()
+                print(f"    answer ({len(lines)} lines):")
+                for line in lines[:args.lines]:
+                    print(f"    | {line}")
+                if len(lines) > args.lines:
+                    print(f"    | ... ({len(lines) - args.lines} more lines; --lines N shows more)")
+    return 0
+
+
 def main(argv=None) -> int:
     load_dotenv()
     parser = argparse.ArgumentParser(prog="patchrace", description="Race several models to a fix your own tests prove.")
@@ -173,6 +224,11 @@ def main(argv=None) -> int:
     p_serve.add_argument("--port", type=int, default=8765)
     p_serve.add_argument("--no-browser", action="store_true")
     p_serve.set_defaults(func=lambda a: __import__("patchrace.server", fromlist=["serve"]).serve(a))
+
+    p_last = sub.add_parser("last", help="show every lane's answers and failures from the latest run")
+    p_last.add_argument("--repo", default=".")
+    p_last.add_argument("--lines", type=int, default=25, help="lines of each answer to show (default 25)")
+    p_last.set_defaults(func=cmd_last)
 
     p_check = sub.add_parser("check", help="send one tiny prompt to each model to check the setup")
     add_provider_args(p_check)

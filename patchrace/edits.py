@@ -59,7 +59,12 @@ def _clean_path(raw: str) -> str:
     return raw.strip().strip(" `*'\"").strip()
 
 
-def parse_edits(text: str) -> list[Edit]:
+FENCE_RE = re.compile(r"```[^\n]*\n(?P<body>.*?)\n```", re.DOTALL)
+
+
+def parse_edits(text: str, default_path: str | None = None) -> list[Edit]:
+    """default_path: when only one file may change, a single fenced block with no FILE: line
+    is taken as that file's new contents (small models often leave the line out)."""
     edits = []
     for m in BLOCK_RE.finditer(text):
         edits.append(Edit(path=_clean_path(m.group("path")), search=m.group("search"),
@@ -71,6 +76,10 @@ def parse_edits(text: str) -> list[Edit]:
         if "<<<<<<<" in body or ">>>>>>>" in body:
             continue
         edits.append(Edit(path=_clean_path(m.group("path")), search="", replace=body, whole=True))
+    if not edits and default_path:
+        blocks = [m.group("body") for m in FENCE_RE.finditer(text)]
+        if len(blocks) == 1 and "<<<<<<<" not in blocks[0]:
+            edits.append(Edit(path=default_path, search="", replace=blocks[0], whole=True))
     return edits
 
 

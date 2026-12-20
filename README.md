@@ -48,7 +48,8 @@ your tests ──► run once in a sandbox ──► failure output + source fil
   whole files, which small local models get right far more often. For bigger projects they send
   SEARCH/REPLACE blocks, and a block whose SEARCH text isn't in the file is rejected. `--format` overrides.
 - **Bounded prompts:** each retry carries only the original task, the last attempt and its new failure, so
-  the prompt never outgrows a small model's context window.
+  the prompt never outgrows a small model's context window. Every failing assertion is listed at the
+  top of the prompt, so a model sees all the expectations it has to meet, not only the first.
 - **Sandbox:** each attempt runs in a fresh temporary copy of the project (without `.git`,
   `node_modules` or virtualenvs), with a timeout on the tests (`--timeout`, default 90 s).
 - **No dependencies:** standard-library Python only. The web view is one HTML file served locally.
@@ -65,6 +66,17 @@ python3 -m patchrace serve --repo demo/inr_invoice --test "python3 -m unittest"
 ```
 
 The last command opens the race view in your browser. Press **Start race**.
+
+**Recommended for real results: a GPU.** A 7B model on a laptop writes about 15-20 tokens a second, so
+one race takes several minutes, and small models miss more fixes. If you can use a GPU server (a
+university lab, a cloud GPU), run a bigger model there and tunnel to it; see
+[docs/GPU_SERVER.md](docs/GPU_SERVER.md). The laptop setup is best for trying Patch Race out.
+
+**When a race finds no fix,** see exactly what each lane changed and which checks still failed:
+
+```bash
+python3 -m patchrace last --repo demo/inr_invoice
+```
 
 Terminal only, then write the fix into the project:
 
@@ -115,7 +127,8 @@ letting Ollama silently cut it. For real speed, run the model on a GPU server: s
 | `--apply` | off | write the winning fix into the project (`run` only; the web view has a button) |
 
 Every run writes a JSON report to `<project>/.patchrace/`: the baseline failure, each lane's tokens,
-tokens per second, the models that served it, time to green and the winning diff.
+tokens per second, the models that served it, every round's answer, the change it made and the checks
+that still failed, time to green and the winning diff. `python3 -m patchrace last` prints it.
 
 ## Demo projects
 

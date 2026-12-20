@@ -191,7 +191,11 @@ function handle(ev) {
         el.querySelector(".round").textContent = ev.round;
         if (ev.round > 1) el.querySelector(".stream").textContent += `\n── round ${ev.round} ──\n`;
       } else if (ev.status === "testing") setStatus(el, "testing", "running tests");
-      else if (ev.status === "red") { setStatus(el, "red", "still red"); el.querySelector(".note").textContent = "Tests still fail, trying again with the new error."; }
+      else if (ev.status === "red") {
+        setStatus(el, "red", "still red");
+        const fails = (ev.output || "").split("\n").filter(l => /Error|FAIL:|failures=/.test(l)).slice(-2).join("  ");
+        el.querySelector(".note").textContent = "Round " + ev.round + " still red: " + (fails || "tests fail").slice(0, 220);
+      }
       else if (ev.status === "rejected") { setStatus(el, "rejected", "rejected"); el.querySelector(".note").textContent = ev.note; }
       else if (ev.status === "stopped") setStatus(el, "stopped", "stopped");
       else if (ev.status === "failed") { setStatus(el, "failed", "gave up"); el.querySelector(".note").textContent = ev.note; }
@@ -231,7 +235,9 @@ function handle(ev) {
       break;
     case "race_end":
       timerOn = false;
-      if (!ev.fixed && !ev.already_green) { $("phase").textContent = "no passing fix this time"; }
+      // the browser pauses animation in background tabs, so set the final time from the server
+      if (!ev.already_green) $("timer").textContent = fmt(ev.fixed ? ev.time_to_green : ev.wall_seconds);
+      if (!ev.fixed && !ev.already_green) { $("phase").textContent = "no passing fix this time (python3 -m patchrace last shows why)"; }
       $("s-seq").textContent = ev.sequential_seconds ? fmt(ev.sequential_seconds) : "–";
       $("s-tok").textContent = (ev.tokens_estimated ? "~" : "") + ev.completion_tokens.toLocaleString();
       $("s-models").textContent = ev.served_by.length ? ev.served_by.join(", ") : "–";
