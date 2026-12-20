@@ -22,8 +22,9 @@ still have to check. Patch Race changes the output to *a patch that has already 
   Your project isn't touched unless you press Apply (or pass `--apply`).
 - **It can't cheat.** Edits to test files (`test_*.py`, `tests/`, `*.test.ts`, `conftest.py` …) are
   rejected, and so are edits that point outside the project or quote code that isn't in the file.
-- **It learns from failure.** A lane whose fix is still red gets the new failure output and tries again,
-  up to `--rounds` times.
+- **It learns from failure.** A lane whose fix is still red gets the new failure output, is told whether
+  it made progress, and tries again with more variety, up to `--rounds` times. An attempt that repeats an
+  earlier one, or changes nothing, is caught before the tests run again.
 - **No lock-in, no bill.** Small local coder models are often enough for focused bugs, and racing
   several attempts makes up for any one of them being wrong.
 
@@ -132,6 +133,8 @@ that still failed, time to green and the winning diff. `python3 -m patchrace las
 
 ## Demo projects
 
+- `demo/quick_cart`: one bug, a discount that returns the discount instead of the discounted price.
+  2 of 2 tests fail. The quickest way to see a laptop model go green.
 - `demo/inr_invoice`: Indian rupee formatting for invoices. `format_inr` uses western 3-digit grouping
   (`₹100,000.00`) instead of lakh/crore grouping (`₹1,00,000.00`) and mangles negative amounts.
   4 of 7 tests fail.

@@ -74,10 +74,17 @@ The tests fail with this output:
 Project files:
 {context}"""
 
-RETRY_PROMPT = """That answer was applied to the ORIGINAL files and the tests still fail:
+RETRY_PROMPT = """That answer was applied to the ORIGINAL files and the tests still fail. {progress}
+{checks}
+Test output:
 {output}
 
-Send a complete new answer, in the same format, against the ORIGINAL files shown earlier."""
+Before writing code, work out in one or two sentences why your change did not satisfy the failing \
+checks above. Then send a complete new answer, in the same format, against the ORIGINAL files shown earlier."""
+
+REPEAT_PROMPT = """That is the same code as one of your earlier attempts, which already failed these checks:
+{checks}
+Take a clearly different approach. Send a complete new answer, in the same format, against the ORIGINAL files."""
 
 REJECT_PROMPT = """That answer could not be applied: {error}
 Send a complete new answer, in exactly the required format, against the ORIGINAL files shown earlier."""
@@ -95,6 +102,26 @@ def failing_checks(output: str, limit: int = 12) -> str:
     if not lines:
         return ""
     return "\nFailing checks (every one must pass):\n" + "\n".join("- " + l for l in lines[:limit]) + "\n"
+
+
+def count_failures(output: str):
+    """Number of failing tests in unittest or pytest output, or None if it can't tell."""
+    import re
+    m = re.search(r"FAILED \(([^)]*)\)", output)                      # unittest
+    if m:
+        return sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", m.group(1)))
+    m = re.findall(r"(\d+) (?:failed|errors?)\b", output)               # pytest
+    return sum(int(n) for n in m) if m else None
+
+
+def progress_note(before, after) -> str:
+    if before is None or after is None:
+        return ""
+    if after == before:
+        return f"Your change made no difference: the same {after} failing tests still fail."
+    if after > before:
+        return f"Your change made it worse: {after} tests fail now, {before} failed before."
+    return f"Progress: {after} tests still fail, down from {before}."
 
 
 WHOLE_FILE_LIMIT = 12_000   # chars of editable source under which whole-file answers are used
@@ -239,6 +266,8 @@ class Race:
         # Only the latest attempt and its feedback are carried into the next round, so the prompt
         # stays the same size every round (small local models silently drop the start otherwise).
         messages = list(base_messages)
+        baseline_failures = count_failures(failure)
+        seen_attempts = set()   # contents of earlier attempts, to catch a model repeating itself
         self.emit("lane_start", lane=res.lane, strategy=strategy.name, model=res.model)
         copy = None
         try:
@@ -254,8 +283,10 @@ class Race:
                     self.emit("token", lane=res.lane, text=piece, tokens=tokens, tps=round(rate),
                               round=_round)
 
+                # warm up on retries: a model at low temperature tends to repeat its failed answer
+                temperature = min(1.0, strategy.temperature + 0.35 * (round_no - 1))
                 comp: Completion = self.client.stream(
-                    messages, res.model, strategy.temperature, self.cfg.max_tokens,
+                    messages, res.model, temperature, self.cfg.max_tokens,
                     on_token, self.stop.is_set, tag=strategy.key)
                 res.prompt_tokens += comp.prompt_tokens
                 res.completion_tokens += comp.completion_tokens
@@ -287,6 +318,21 @@ class Race:
                         {"role": "user", "content": REJECT_PROMPT.format(error=e)}]
                     continue
 
+                diff = workspace.diff_trees(repo, copy, changed)
+                attempt = diff.strip()
+                if not attempt or attempt in seen_attempts:
+                    kind = "no change" if not attempt else "repeat"
+                    note = ("the answer left the code exactly as it was" if not attempt
+                            else "same code as an earlier attempt that failed; tests not run again")
+                    res.status = "retry"
+                    res.history.append({"round": round_no, "outcome": kind, "note": note, "answer": excerpt})
+                    self.emit("lane_status", lane=res.lane, status="rejected", round=round_no, note=note)
+                    messages = base_messages + [
+                        {"role": "assistant", "content": last_answer},
+                        {"role": "user", "content": REPEAT_PROMPT.format(checks=failing_checks(failure))}]
+                    continue
+                seen_attempts.add(attempt)
+
                 if self.stop.is_set():
                     raise Stopped()
                 res.status = "testing"
@@ -312,14 +358,16 @@ class Race:
                             return
                     raise Stopped()
                 res.status = "retry"
+                progress = progress_note(baseline_failures, count_failures(run.output))
                 res.history.append({"round": round_no, "outcome": "red", "files": changed,
-                                    "note": failing_checks(run.output).strip() or run.output[-800:],
-                                    "diff": workspace.diff_trees(repo, copy, changed)[:20000],
-                                    "answer": excerpt})
+                                    "note": (progress + "\n" + (failing_checks(run.output).strip()
+                                             or run.output[-800:])).strip(),
+                                    "diff": diff[:20000], "answer": excerpt})
                 self.emit("lane_status", lane=res.lane, status="red", round=round_no, output=run.output)
                 messages = base_messages + [
                     {"role": "assistant", "content": last_answer},
-                    {"role": "user", "content": RETRY_PROMPT.format(output=run.output)}]
+                    {"role": "user", "content": RETRY_PROMPT.format(
+                        progress=progress, checks=failing_checks(run.output), output=run.output)}]
 
             res.status = "failed"
             res.note = f"no passing fix in {self.cfg.rounds} rounds"

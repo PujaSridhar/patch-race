@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -358,7 +359,11 @@ class MockClient:
 
     def stream(self, messages, model, temperature, max_tokens, on_token, should_stop, tag="") -> Completion:
         strategy = tag
-        round_no = sum(1 for m in messages if m["role"] == "user") - 1
+        # retries carry only the last attempt, so count rounds per lane: a 2-message prompt is round 1
+        key = (strategy, id(threading.current_thread()))
+        self._rounds = getattr(self, "_rounds", {})
+        self._rounds[key] = 0 if len(messages) <= 2 else self._rounds.get(key, 0) + 1
+        round_no = self._rounds[key]
         options = self.answers.get(strategy) or ["I could not find a fix."]
         text = options[min(round_no, len(options) - 1)]
         rate = random.uniform(*self.tokens_per_s)

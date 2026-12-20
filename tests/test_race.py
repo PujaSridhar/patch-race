@@ -47,3 +47,18 @@ class RaceTest(unittest.TestCase):
         self.race(lanes=1, apply=True)
         report, _ = self.race(lanes=1)
         self.assertTrue(report["summary"]["already_green"])
+
+
+class RepeatTest(unittest.TestCase):
+    def test_repeated_answer_is_not_tested_again(self):
+        from patchrace.mock_answers import GROUPING_ONLY, ORIGINAL, block
+        repo = os.path.join(tempfile.mkdtemp(), "inr_invoice")
+        shutil.copytree(DEMO, repo, ignore=shutil.ignore_patterns(".patchrace", "__pycache__"))
+        same = block(ORIGINAL, GROUPING_ONLY)
+        client = MockClient(answers={"surgeon": [same, same, block(ORIGINAL, ORIGINAL)]},
+                            tokens_per_s=(8000, 9000))
+        cfg = RaceConfig(repo=repo, test_command=TEST, lanes=1, rounds=3, save_report=False)
+        report = Race(cfg, client, lambda ev: None).run()
+        outcomes = [h["outcome"] for h in report["lanes"][0]["history"]]
+        self.assertEqual(outcomes, ["red", "repeat", "no change"])
+        self.assertIn("down from 4", report["lanes"][0]["history"][0]["note"])
