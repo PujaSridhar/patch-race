@@ -156,8 +156,20 @@ def serve(args) -> int:
                 return
             super().handle_error(request, client_address)
 
-    server = QuietServer(("127.0.0.1", args.port), Handler)
-    url = f"http://127.0.0.1:{args.port}/"
+    server, port = None, args.port
+    for port in range(args.port, args.port + 20):   # another race view may already use the port
+        try:
+            server = QuietServer(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            continue
+    if server is None:
+        print(f"Ports {args.port}-{args.port + 19} are all in use. Stop an old `patchrace serve` (Ctrl+C) "
+              "or pass --port.")
+        return 2
+    if port != args.port:
+        print(f"Port {args.port} is busy (probably another race view is still running), using {port}.")
+    url = f"http://127.0.0.1:{port}/"
     print(f"Patch Race is running at {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
