@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -146,7 +147,16 @@ def serve(args) -> int:
             else:
                 self._json(404, {"error": "not found"})
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    class QuietServer(ThreadingHTTPServer):
+        daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            # A browser closing a tab or reloading drops its connections; that's normal, not an error.
+            if isinstance(sys.exc_info()[1], (ConnectionResetError, BrokenPipeError, ConnectionAbortedError)):
+                return
+            super().handle_error(request, client_address)
+
+    server = QuietServer(("127.0.0.1", args.port), Handler)
     url = f"http://127.0.0.1:{args.port}/"
     print(f"Patch Race is running at {url}  (Ctrl+C to stop)")
     if not args.no_browser:
