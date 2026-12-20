@@ -13,9 +13,9 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from patchrace.cli import load_dotenv, make_client  # noqa: E402
+from patchrace.cli import config_from, load_dotenv, make_client  # noqa: E402
 from patchrace.llm import PROVIDERS, LLMError  # noqa: E402
-from patchrace.race import Race, RaceConfig  # noqa: E402
+from patchrace.race import Race  # noqa: E402
 
 
 def main():
@@ -24,7 +24,10 @@ def main():
     p.add_argument("--repo", required=True)
     p.add_argument("--test", required=True)
     p.add_argument("--runs", type=int, default=5)
-    p.add_argument("--lanes", type=int, default=4)
+    p.add_argument("--lanes", type=int, default=None, help="default 2 for local Ollama models, else 4")
+    p.add_argument("--max-tokens", type=int, default=None)
+    p.add_argument("--format", dest="edit_format", choices=["auto", "whole", "search"], default="auto")
+    p.add_argument("--timeout", type=float, default=90.0)
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--provider", choices=list(PROVIDERS), default=os.environ.get("PATCHRACE_PROVIDER", "ollama"))
     p.add_argument("--models", default=os.environ.get("PATCHRACE_MODELS", ""),
@@ -39,21 +42,27 @@ def main():
 
     runs = []
     for i in range(args.runs):
-        cfg = RaceConfig(repo=args.repo, test_command=args.test, lanes=args.lanes, rounds=args.rounds,
-                         models=[m.strip() for m in args.models.split(",") if m.strip()] or [""],
-                         save_report=False)
+        args.test_command = args.test
+        cfg = config_from(args)
+        cfg.save_report = False
         try:
-            s = Race(cfg, client, lambda ev: None).run()["summary"]
+            report = Race(cfg, client, lambda ev: None).run()
+            s = report["summary"]
         except LLMError as e:
             sys.exit(f"Stopped: {e}")
         runs.append(s)
         status = f"green in {s['time_to_green']}s" if s["fixed"] else "no fix"
         print(f"run {i + 1}/{args.runs}: {status}, {s['completion_tokens']} tokens, "
               f"models {', '.join(s['served_by']) or '-'}")
+        if not s["fixed"]:
+            for lane in report["lanes"]:
+                for h in lane["history"]:
+                    why = h["note"].strip().splitlines()[-1][:110] if h.get("note") else ""
+                    print(f"    lane {lane['lane'] + 1} round {h['round']}: {h['outcome']}  {why}")
 
     greens = [r["time_to_green"] for r in runs if r["fixed"]]
     result = {
-        "provider": getattr(client, "label", ""), "repo": args.repo, "lanes": args.lanes,
+        "provider": getattr(client, "label", ""), "repo": args.repo, "lanes": cfg.lanes,
         "rounds": args.rounds, "models": args.models or "provider default", "runs": len(runs),
         "fixed": len(greens), "success_rate": round(len(greens) / len(runs), 2) if runs else 0,
         "median_time_to_green_s": round(statistics.median(greens), 2) if greens else None,

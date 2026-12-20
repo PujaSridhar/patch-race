@@ -41,7 +41,9 @@ Your approach: {brief}
 
 Rules:
 - Change source code only. Never edit, delete or skip tests; edits to test files are rejected.
-- Answer with at most one short line of plan, then only edit blocks in exactly this format:
+{format_rules}"""
+
+SEARCH_RULES = """- Answer with at most one short line of plan, then only edit blocks in exactly this format:
 
 FILE: relative/path/to/file.py
 <<<<<<< SEARCH
@@ -53,6 +55,17 @@ the new lines
 - SEARCH must match the original file character for character, including indentation.
 - Use as many blocks as you need. Do not wrap blocks in markdown fences."""
 
+WHOLE_RULES = """- Answer with at most one short line of plan, then, for each file you change, its COMPLETE new \
+contents in exactly this format:
+
+FILE: relative/path/to/file.py
+```
+the whole file, from its first line to its last
+```
+
+- Files you may change: {editable}
+- Write out every line of each file you change, not only the changed part. Nothing after the last fence."""
+
 USER_PROMPT = """Test command: {command}
 
 The tests fail with this output:
@@ -61,13 +74,15 @@ The tests fail with this output:
 Project files:
 {context}"""
 
-RETRY_PROMPT = """Your edits were applied to the ORIGINAL files and the tests still fail:
+RETRY_PROMPT = """That answer was applied to the ORIGINAL files and the tests still fail:
 {output}
 
-Send a complete new set of edit blocks against the ORIGINAL files shown earlier."""
+Send a complete new answer, in the same format, against the ORIGINAL files shown earlier."""
 
-REJECT_PROMPT = """Your answer could not be applied: {error}
-Send a complete new set of edit blocks against the ORIGINAL files shown earlier."""
+REJECT_PROMPT = """That answer could not be applied: {error}
+Send a complete new answer, in exactly the required format, against the ORIGINAL files shown earlier."""
+
+WHOLE_FILE_LIMIT = 12_000   # chars of editable source under which whole-file answers are used
 
 
 @dataclass
@@ -86,6 +101,7 @@ class LaneResult:
     peak_tokens_per_s: float = 0.0
     finished_at: float = 0.0
     note: str = ""
+    history: list = field(default_factory=list)   # one entry per round: outcome, note, answer excerpt
 
 
 @dataclass
@@ -100,6 +116,7 @@ class RaceConfig:
     apply: bool = False
     save_report: bool = True
     keep_winner: bool = False      # leave the winning sandbox in place so a UI can apply it later
+    edit_format: str = "auto"      # auto | whole | search
 
 
 class Race:
@@ -140,6 +157,8 @@ class Race:
                 self.emit("race_end", **report["summary"])
                 return report
             context = workspace.build_context(base, baseline.output)
+            self.format_rules, self.edit_format = self._choose_format(base, baseline.output)
+            self.emit("edit_format", format=self.edit_format)
         finally:
             workspace.remove_copy(base)
 
@@ -177,13 +196,32 @@ class Race:
         self.emit("race_end", **report["summary"])
         return report
 
+    def _choose_format(self, root: str, output: str):
+        """Whole-file answers when the project's source is small (much easier for small models)."""
+        from .edits import is_protected
+        code_ext = (".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".rb")
+        editable = [f for f in workspace.list_sources(root)
+                    if f.endswith(code_ext) and not is_protected(f) and os.path.basename(f) != "__init__.py"]
+        size = sum(os.path.getsize(os.path.join(root, f)) for f in editable)
+        fmt = self.cfg.edit_format
+        if fmt == "auto":
+            fmt = "whole" if editable and size <= WHOLE_FILE_LIMIT else "search"
+        if fmt == "whole":
+            names = ", ".join(editable) if editable else "the source files shown (not tests)"
+            return WHOLE_RULES.format(editable=names), "whole"
+        return SEARCH_RULES, "search"
+
     # ------------------------------------------------------------------ lane
     def _lane(self, res: LaneResult, strategy: Strategy, repo: str, failure: str, context: str):
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT.format(brief=strategy.brief)},
+        base_messages = [
+            {"role": "system", "content": SYSTEM_PROMPT.format(brief=strategy.brief,
+                                                               format_rules=self.format_rules)},
             {"role": "user", "content": USER_PROMPT.format(
                 command=self.cfg.test_command, output=failure, context=context)},
         ]
+        # Only the latest attempt and its feedback are carried into the next round, so the prompt
+        # stays the same size every round (small local models silently drop the start otherwise).
+        messages = list(base_messages)
         self.emit("lane_start", lane=res.lane, strategy=strategy.name, model=res.model)
         copy = None
         try:
@@ -213,7 +251,8 @@ class Race:
                           tokens=comp.completion_tokens, estimated=comp.tokens_estimated,
                           tps=round(comp.tokens_per_s), first_token_s=round(comp.first_token_s, 2),
                           seconds=round(comp.seconds, 2))
-                messages.append({"role": "assistant", "content": comp.text})
+                last_answer = comp.text
+                excerpt = comp.text[:1500]
 
                 if copy:
                     workspace.remove_copy(copy)
@@ -222,8 +261,12 @@ class Race:
                     changed = apply_edits(copy, parse_edits(comp.text))
                 except EditError as e:
                     res.status = "retry"
+                    res.history.append({"round": round_no, "outcome": "rejected", "note": str(e),
+                                        "answer": excerpt})
                     self.emit("lane_status", lane=res.lane, status="rejected", round=round_no, note=str(e))
-                    messages.append({"role": "user", "content": REJECT_PROMPT.format(error=e)})
+                    messages = base_messages + [
+                        {"role": "assistant", "content": last_answer},
+                        {"role": "user", "content": REJECT_PROMPT.format(error=e)}]
                     continue
 
                 if self.stop.is_set():
@@ -233,6 +276,7 @@ class Race:
                 run = workspace.run_tests(copy, self.cfg.test_command, self.cfg.test_timeout)
                 res.test_seconds += run.seconds
                 if run.passed:
+                    res.history.append({"round": round_no, "outcome": "green", "files": changed})
                     with self.lock:
                         if self.winner is None:
                             res.status = "passed"
@@ -250,8 +294,12 @@ class Race:
                             return
                     raise Stopped()
                 res.status = "retry"
+                res.history.append({"round": round_no, "outcome": "red", "files": changed,
+                                    "note": run.output[-800:], "answer": excerpt})
                 self.emit("lane_status", lane=res.lane, status="red", round=round_no, output=run.output)
-                messages.append({"role": "user", "content": RETRY_PROMPT.format(output=run.output)})
+                messages = base_messages + [
+                    {"role": "assistant", "content": last_answer},
+                    {"role": "user", "content": RETRY_PROMPT.format(output=run.output)}]
 
             res.status = "failed"
             res.note = f"no passing fix in {self.cfg.rounds} rounds"
@@ -300,6 +348,7 @@ class Race:
             "winner": {k: v for k, v in (winner or {}).items() if k != "_copy"} or None,
         }
         report = {"summary": summary, "lanes": lanes, "command": self.cfg.test_command,
+                  "edit_format": getattr(self, "edit_format", None),
                   "baseline_output": baseline.output}
         if self.cfg.save_report:
             out_dir = os.path.join(repo, ".patchrace")

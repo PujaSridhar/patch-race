@@ -1,0 +1,22 @@
+#!/bin/bash
+# Run an Ollama server on one GPU of a Slurm cluster, for Patch Race to use through an ssh tunnel.
+# Copy any partition/account/QOS lines your cluster needs from your other job scripts.
+#SBATCH --job-name=patchrace-ollama
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=24G
+#SBATCH --time=04:00:00
+#SBATCH --output=patchrace-ollama-%j.out
+set -euo pipefail
+
+OLLAMA_DIR="${OLLAMA_DIR:-$HOME/ollama}"          # where you unpacked Ollama (bin/ollama)
+PORT="${PORT:-11500}"                              # pick your own; others on a shared node may use 11500
+export OLLAMA_MODELS="${OLLAMA_MODELS:-$OLLAMA_DIR/models}"
+export OLLAMA_HOST="127.0.0.1:$PORT"               # only reachable from this machine and your tunnel
+export OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-4}"   # one per race lane
+export OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-4h}"
+export OLLAMA_CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-16384}"
+
+echo "Patch Race Ollama server: node $(hostname), port $PORT, models in $OLLAMA_MODELS"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+exec "$OLLAMA_DIR/bin/ollama" serve

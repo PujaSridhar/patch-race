@@ -11,6 +11,14 @@ Format the model is asked to use:
 
 Blocks are applied in order. A block whose SEARCH text is not found is an
 error, so a model cannot silently "fix" code it never saw.
+
+For small files there is a simpler "whole file" format that small local
+models follow far more reliably:
+
+    FILE: path/to/file.py
+    ```python
+    the complete new contents of the file
+    ```
 """
 from __future__ import annotations
 
@@ -23,6 +31,11 @@ BLOCK_RE = re.compile(
     r"FILE:\s*(?P<path>[^\n]+?)\s*\n"
     r"(?:```[^\n]*\n)?"
     r"<{5,9} ?SEARCH[^\n]*\n(?P<search>.*?)\n?={5,9}[^\n]*\n(?P<replace>.*?)\n?>{5,9} ?REPLACE",
+    re.DOTALL,
+)
+
+WHOLE_RE = re.compile(
+    r"FILE:\s*(?P<path>[^\n]+?)\s*\n```[^\n]*\n(?P<body>.*?)\n```",
     re.DOTALL,
 )
 
@@ -39,13 +52,25 @@ class Edit:
     path: str
     search: str
     replace: str
+    whole: bool = False      # replace the whole file with `replace`
+
+
+def _clean_path(raw: str) -> str:
+    return raw.strip().strip(" `*'\"").strip()
 
 
 def parse_edits(text: str) -> list[Edit]:
     edits = []
     for m in BLOCK_RE.finditer(text):
-        path = m.group("path").strip().strip("`").strip()
-        edits.append(Edit(path=path, search=m.group("search"), replace=m.group("replace")))
+        edits.append(Edit(path=_clean_path(m.group("path")), search=m.group("search"),
+                          replace=m.group("replace")))
+    if edits:
+        return edits
+    for m in WHOLE_RE.finditer(text):
+        body = m.group("body")
+        if "<<<<<<<" in body or ">>>>>>>" in body:
+            continue
+        edits.append(Edit(path=_clean_path(m.group("path")), search="", replace=body, whole=True))
     return edits
 
 
@@ -90,6 +115,14 @@ def apply_edits(root: str, edits: list[Edit]) -> list[str]:
         if is_protected(e.path):
             raise EditError(f"refused: the fix tried to edit a test file ({e.path})")
         full = _safe_join(root, e.path)
+        if e.whole:
+            if not os.path.exists(full):
+                raise EditError(f"file not found: {e.path} (whole-file answers may only change existing files)")
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(e.replace if e.replace.endswith("\n") else e.replace + "\n")
+            if e.path not in changed:
+                changed.append(e.path)
+            continue
         if e.search.strip() == "" and not os.path.exists(full):
             os.makedirs(os.path.dirname(full) or root, exist_ok=True)
             with open(full, "w", encoding="utf-8") as f:

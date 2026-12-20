@@ -44,20 +44,31 @@ def add_race_args(p):
     p.add_argument("--repo", default=".", help="project folder to fix (default: current folder)")
     p.add_argument("--test", dest="test_command", required=True,
                    help='test command, e.g. "python -m pytest -x" or "npm test"')
-    p.add_argument("--lanes", type=int, default=int(os.environ.get("PATCHRACE_LANES", 4)),
-                   help="parallel fix attempts (default 4)")
+    p.add_argument("--lanes", type=int, default=None,
+                   help="parallel fix attempts (default 2 when every lane is a local Ollama model, else 4)")
     add_provider_args(p)
     p.add_argument("--rounds", type=int, default=3, help="attempts per lane, with test feedback (default 3)")
-    p.add_argument("--max-tokens", type=int, default=8192)
+    p.add_argument("--max-tokens", type=int, default=None,
+                   help="per answer (default 2048 for local Ollama models, else 8192)")
+    p.add_argument("--format", dest="edit_format", choices=["auto", "whole", "search"], default="auto",
+                   help="answer format: whole files (small projects) or search/replace blocks (default auto)")
     p.add_argument("--timeout", type=float, default=90.0, help="seconds allowed for one test run")
     p.add_argument("--mock", action="store_true", help="no API calls: replay canned answers (demo only)")
 
 
+def all_local(args, models) -> bool:
+    return all(split_spec(m, getattr(args, "provider", "ollama"))[0] == "ollama" for m in models)
+
+
 def config_from(args, apply=False) -> RaceConfig:
+    models = [m.strip() for m in args.models.split(",") if m.strip()] or [""]
+    local = all_local(args, models) and not getattr(args, "mock", False)
+    lanes = args.lanes or int(os.environ.get("PATCHRACE_LANES") or (2 if local else 4))
+    max_tokens = args.max_tokens or (2048 if local else 8192)
     return RaceConfig(
-        repo=args.repo, test_command=args.test_command, lanes=max(1, args.lanes),
-        models=[m.strip() for m in args.models.split(",") if m.strip()] or [""],
-        rounds=max(1, args.rounds), max_tokens=args.max_tokens, test_timeout=args.timeout, apply=apply,
+        repo=args.repo, test_command=args.test_command, lanes=max(1, lanes), models=models,
+        rounds=max(1, args.rounds), max_tokens=max_tokens, test_timeout=args.timeout, apply=apply,
+        edit_format=getattr(args, "edit_format", "auto"),
     )
 
 
@@ -79,6 +90,8 @@ def cmd_run(args) -> int:
                 print(f"{t} {GREEN}tests already pass, nothing to fix{RESET}")
             else:
                 print(f"{t} {RED}tests fail{RESET} ({ev['seconds']}s). Racing for a fix...")
+        elif kind == "edit_format":
+            print(f"{t} answer format: {'whole files' if ev['format'] == 'whole' else 'search/replace blocks'}")
         elif kind == "lane_answer":
             est = "~" if ev["estimated"] else ""
             print(f"{t} lane {ev['lane']} answered round {ev['round']}: {est}{ev['tokens']} tokens, "
@@ -87,7 +100,9 @@ def cmd_run(args) -> int:
         elif kind == "lane_status":
             st = ev["status"]
             if st == "red":
-                print(f"{t} lane {ev['lane']} {RED}still red{RESET} after round {ev['round']}, retrying with the new failure")
+                last = [l for l in ev.get("output", "").splitlines() if l.strip()]
+                why = next((l.strip() for l in reversed(last) if "Error" in l), last[-1].strip() if last else "")
+                print(f"{t} lane {ev['lane']} {RED}still red{RESET} after round {ev['round']}: {why[:120]}")
             elif st == "rejected":
                 print(f"{t} lane {ev['lane']} {RED}rejected{RESET}: {ev['note']}")
             elif st in ("failed", "error"):
@@ -103,7 +118,8 @@ def cmd_run(args) -> int:
         elif kind == "race_end":
             if not ev["already_green"]:
                 est = " (estimated)" if ev["tokens_estimated"] else ""
-                print(f"{BOLD}Done{RESET} in {ev['wall_seconds']}s. Time to green: {ev['time_to_green']}s. "
+                green = f"{ev['time_to_green']}s" if ev["fixed"] else "no passing fix"
+                print(f"{BOLD}Done{RESET} in {ev['wall_seconds']}s. Time to green: {green}. "
                       f"Same attempts one after another: {ev['sequential_seconds']}s. "
                       f"Tokens out{est}: {ev['completion_tokens']}.")
                 if ev["served_by"]:

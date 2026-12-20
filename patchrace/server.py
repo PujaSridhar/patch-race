@@ -97,7 +97,7 @@ def serve(args) -> int:
             elif self.path == "/api/info":
                 self._json(200, {
                     "repo": repo, "name": os.path.basename(repo), "command": args.test_command,
-                    "lanes": args.lanes, "models": args.models, "rounds": args.rounds,
+                    "lanes": config_from(args).lanes, "models": args.models, "rounds": args.rounds,
                     "provider": getattr(client, "label", ""), "mock": bool(args.mock),
                     "running": hub.running,
                 })

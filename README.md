@@ -44,8 +44,11 @@ your tests ──► run once in a sandbox ──► failure output + source fil
 
 - **Models:** every provider is reached through the OpenAI chat-completions protocol with streaming,
   so the race view shows tokens per second and the model that served each lane.
-- **Edit format:** models answer with SEARCH/REPLACE blocks; a block whose SEARCH text isn't in the
-  file is rejected.
+- **Answer format:** for small projects (under about 12,000 characters of source) models send back
+  whole files, which small local models get right far more often. For bigger projects they send
+  SEARCH/REPLACE blocks, and a block whose SEARCH text isn't in the file is rejected. `--format` overrides.
+- **Bounded prompts:** each retry carries only the original task, the last attempt and its new failure, so
+  the prompt never outgrows a small model's context window.
 - **Sandbox:** each attempt runs in a fresh temporary copy of the project (without `.git`,
   `node_modules` or virtualenvs), with a timeout on the tests (`--timeout`, default 90 s).
 - **No dependencies:** standard-library Python only. The web view is one HTML file served locally.
@@ -82,7 +85,7 @@ view and the test-file guard.
 
 | Setup | Command |
 |---|---|
-| One local model, four strategies (default) | `--models qwen2.5-coder:7b` |
+| One local model (default) | `--models qwen2.5-coder:7b` |
 | Two local models | `--models qwen2.5-coder:7b,qwen2.5-coder:3b` |
 | Local vs Gemini free tier | `--models qwen2.5-coder:7b,gemini:gemini-2.5-flash` (needs `GEMINI_API_KEY`) |
 | Gemini only | `--provider gemini` |
@@ -92,9 +95,11 @@ view and the test-file guard.
 Models are given to lanes in turn. Keys and defaults can live in a `.env` file; see `.env.example`.
 Cloud model names change over time, so check your provider's current list if one is refused.
 
-**Local tips.** Ollama answers several lanes at once when it has memory to spare (`OLLAMA_NUM_PARALLEL`);
-otherwise lanes queue and the race just takes longer. For projects larger than the demos, start Ollama
-with a bigger context window, e.g. `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, so the source files fit.
+**Local tips.** With only local models, Patch Race defaults to 2 lanes and 2,048 tokens per answer,
+because a laptop runs lanes largely one after another. It asks Ollama for an 8,192-token context window
+(`PATCHRACE_NUM_CTX` to change it) and stops with a clear message if a prompt would not fit, instead of
+letting Ollama silently cut it. For real speed, run the model on a GPU server: see
+[docs/GPU_SERVER.md](docs/GPU_SERVER.md).
 
 ### Options
 
@@ -102,10 +107,11 @@ with a bigger context window, e.g. `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, s
 |---|---|---|
 | `--provider` | `ollama` | default provider: `ollama`, `gemini`, `fireworks`, `custom` |
 | `--models` | provider default | comma-separated models, given to lanes in turn |
-| `--lanes` | 4 | parallel attempts |
+| `--lanes` | 2 local, 4 otherwise | parallel attempts |
 | `--rounds` | 3 | attempts per lane, each with the latest test failure |
 | `--timeout` | 90 | seconds allowed for one test run |
-| `--max-tokens` | 8192 | per answer (thinking models need room) |
+| `--max-tokens` | 2048 local, 8192 otherwise | per answer (thinking models need room) |
+| `--format` | `auto` | `whole` files, `search`/replace blocks, or `auto` by project size |
 | `--apply` | off | write the winning fix into the project (`run` only; the web view has a button) |
 
 Every run writes a JSON report to `<project>/.patchrace/`: the baseline failure, each lane's tokens,

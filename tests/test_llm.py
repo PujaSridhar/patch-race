@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest import mock
 
-from patchrace.llm import AuthError, FatalError, OpenAICompatClient, Router, split_spec
+from patchrace.llm import AuthError, FatalError, OllamaClient, OpenAICompatClient, Router, split_spec
 
 
 class SpecTest(unittest.TestCase):
@@ -38,5 +38,11 @@ class ClientSetupTest(unittest.TestCase):
     def test_unreachable_ollama_is_fatal(self):
         with mock.patch.dict(os.environ, {"OLLAMA_HOST": "127.0.0.1:9"}, clear=True):
             c = OpenAICompatClient("ollama", timeout=2)
+        with self.assertRaises(FatalError):
+            c.stream([{"role": "user", "content": "hi"}], "x", 0, 8, lambda *a: None, lambda: False)
+
+    def test_unreachable_native_ollama_is_fatal(self):
+        c = OllamaClient(host="127.0.0.1:9", timeout=2)
+        self.assertEqual(c.base_url, "http://127.0.0.1:9")
         with self.assertRaises(FatalError):
             c.stream([{"role": "user", "content": "hi"}], "x", 0, 8, lambda *a: None, lambda: False)

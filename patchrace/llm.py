@@ -233,6 +233,80 @@ class OpenAICompatClient:
         return out
 
 
+class OllamaClient:
+    """Ollama's native chat API. Unlike its OpenAI-compatible endpoint, it lets us set the context
+    window (num_ctx). Ollama's default window is small, and a prompt that doesn't fit is cut from
+    the front without any error, which silently drops the instructions."""
+
+    def __init__(self, host: str | None = None, timeout: float | None = None):
+        p = PROVIDERS["ollama"]
+        self.provider = p
+        self.label = p.label
+        host = host or os.environ.get("OLLAMA_HOST") or "http://localhost:11434"
+        host = host if host.startswith("http") else "http://" + host
+        host = host.rstrip("/")
+        self.base_url = host[:-3] if host.endswith("/v1") else host
+        self.timeout = timeout or p.timeout
+        self.num_ctx = int(os.environ.get("PATCHRACE_NUM_CTX", "8192"))
+        self.keep_alive = os.environ.get("PATCHRACE_KEEP_ALIVE", "30m")
+
+    def stream(self, messages, model: str, temperature: float, max_tokens: int,
+               on_token: TokenCallback, should_stop: Callable[[], bool], tag: str = "") -> Completion:
+        body = {"model": model, "messages": messages, "stream": True, "keep_alive": self.keep_alive,
+                "options": {"temperature": temperature, "num_predict": max_tokens, "num_ctx": self.num_ctx}}
+        req = urllib.request.Request(self.base_url + "/api/chat", data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json",
+                                              "User-Agent": "patch-race/0.3"}, method="POST")
+        start = time.perf_counter()
+        try:
+            resp = urllib.request.urlopen(req, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            if e.code == 404:
+                raise FatalError(f"Ollama doesn't have the model {model!r}. "
+                                 f"Run `ollama pull {model}` and try again.") from None
+            raise LLMError(f"Ollama returned HTTP {e.code}: {detail}") from None
+        except (urllib.error.URLError, ConnectionError, TimeoutError) as e:
+            raise FatalError(f"Can't reach Ollama at {self.base_url} ({getattr(e, 'reason', e)}). Open the "
+                             "Ollama app (or run `ollama serve`), or check your ssh tunnel, and try again.") from None
+        out = Completion(served_by=model)
+        chars = 0
+        with resp:
+            for raw in resp:
+                if should_stop():
+                    raise Stopped()
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if chunk.get("error"):
+                    raise LLMError(f"Ollama error: {str(chunk['error'])[:300]}")
+                msg = chunk.get("message") or {}
+                piece = msg.get("content") or ""
+                thinking = msg.get("thinking") or ""
+                if piece or thinking:
+                    if not out.first_token_s:
+                        out.first_token_s = time.perf_counter() - start
+                    chars += len(piece) + len(thinking)
+                    out.text += piece
+                    on_token(piece or thinking, estimate_tokens(chars), time.perf_counter() - start)
+                if chunk.get("done"):
+                    out.prompt_tokens = chunk.get("prompt_eval_count", 0) or 0
+                    out.completion_tokens = chunk.get("eval_count", 0) or 0
+                    if out.prompt_tokens >= self.num_ctx - 16:
+                        raise LLMError(f"the prompt filled Ollama's whole context window ({self.num_ctx} "
+                                       "tokens); set PATCHRACE_NUM_CTX higher or use a narrower test command")
+                    break
+        out.seconds = time.perf_counter() - start
+        if not out.completion_tokens:
+            out.completion_tokens = estimate_tokens(chars)
+            out.tokens_estimated = True
+        return out
+
+
 class Router:
     """Sends each lane to the provider its model spec names, creating clients on first use."""
 
@@ -248,9 +322,9 @@ class Router:
         names = self.used or [self.default_provider]
         return " + ".join(PROVIDERS[n].label for n in names)
 
-    def client(self, provider: str) -> OpenAICompatClient:
+    def client(self, provider: str):
         if provider not in self.clients:
-            self.clients[provider] = OpenAICompatClient(provider)
+            self.clients[provider] = OllamaClient() if provider == "ollama" else OpenAICompatClient(provider)
             if provider not in self.used:
                 self.used.append(provider)
         return self.clients[provider]

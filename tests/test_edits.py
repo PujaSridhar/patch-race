@@ -54,3 +54,23 @@ class EditsTest(unittest.TestCase):
     def test_paths_cannot_escape_the_project(self):
         with self.assertRaises(EditError):
             apply_edits(self.dir, parse_edits(ANSWER.replace("FILE: app.py", "FILE: ../app.py")))
+
+
+class WholeFileTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        with open(os.path.join(self.dir, "app.py"), "w") as f:
+            f.write("def add(a, b):\n    return a - b\n")
+
+    def test_whole_file_answer(self):
+        answer = "Plan: fix.\n**FILE: `app.py`**\n```python\ndef add(a, b):\n    return a + b\n```\n"
+        edits = parse_edits(answer)
+        self.assertTrue(edits[0].whole)
+        apply_edits(self.dir, edits)
+        self.assertEqual(open(os.path.join(self.dir, "app.py")).read(), "def add(a, b):\n    return a + b\n")
+
+    def test_whole_file_cannot_rewrite_tests_or_create_files(self):
+        with self.assertRaises(EditError):
+            apply_edits(self.dir, parse_edits("FILE: tests/test_app.py\n```\nx\n```"))
+        with self.assertRaises(EditError):
+            apply_edits(self.dir, parse_edits("FILE: new.py\n```\nx\n```"))
