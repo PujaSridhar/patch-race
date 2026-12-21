@@ -12,9 +12,11 @@ On the cluster login machine, pick a folder with ~20 GB free (home folders are o
 ```bash
 export OLLAMA_DIR=/path/with/space/ollama        # e.g. a project or scratch directory
 mkdir -p "$OLLAMA_DIR" && cd "$OLLAMA_DIR"
-# Download the Linux amd64 archive from https://github.com/ollama/ollama/releases (latest release),
-# then unpack it here so that $OLLAMA_DIR/bin/ollama exists:
-tar -xf ollama-linux-amd64.*
+# find the current Linux archive of the latest release (its file name changes between releases)
+URL=$(curl -s https://api.github.com/repos/ollama/ollama/releases/latest \
+      | grep -o 'https://[^"]*/ollama-linux-amd64\.t[^"]*' | head -1); echo "$URL"
+curl -fL "$URL" -o ollama-archive
+tar -xf ollama-archive || (zstd -dc ollama-archive | tar -x)
 "$OLLAMA_DIR/bin/ollama" --version
 ```
 
@@ -32,10 +34,10 @@ number: on a shared node, other users' servers may already use common ones.
 
 ## 3. Pull a model into the server (once)
 
-On the node the job runs on (on most interactive GPU labs that's the machine you're logged in to):
+Run the pull inside the job, so it works whichever node the job landed on:
 
 ```bash
-OLLAMA_HOST=127.0.0.1:11517 "$OLLAMA_DIR/bin/ollama" pull qwen2.5-coder:14b
+srun --jobid=JOBID --overlap env OLLAMA_HOST=127.0.0.1:11517 "$OLLAMA_DIR/bin/ollama" pull qwen2.5-coder:14b
 ```
 
 `qwen2.5-coder:14b` (about 9 GB) fits a 20 GB GPU with room for four lanes; `qwen2.5-coder:32b`

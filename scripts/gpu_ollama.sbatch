@@ -1,9 +1,9 @@
 #!/bin/bash
 # Run an Ollama server on one GPU of a Slurm cluster, for Patch Race to use through an ssh tunnel.
 # Copy any partition/account/QOS lines your cluster needs from your other job scripts.
+# Some clusters reject --cpus-per-task, so this script leaves CPUs to the default.
 #SBATCH --job-name=patchrace-ollama
 #SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
 #SBATCH --time=04:00:00
 #SBATCH --output=patchrace-ollama-%j.out
