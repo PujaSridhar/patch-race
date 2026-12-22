@@ -10,7 +10,12 @@
 set -euo pipefail
 
 OLLAMA_DIR="${OLLAMA_DIR:-$HOME/ollama}"          # where you unpacked Ollama (bin/ollama)
-PORT="${PORT:-11500}"                              # pick your own; others on a shared node may use 11500
+PORT="${PORT:-11500}"                              # first port to try; a busy one is skipped
+# shared nodes: another user's server may already hold the port, so move up to the next free one
+for _ in $(seq 1 50); do
+  (echo > "/dev/tcp/127.0.0.1/$PORT") 2>/dev/null || break
+  PORT=$((PORT + 1))
+done
 export OLLAMA_MODELS="${OLLAMA_MODELS:-$OLLAMA_DIR/models}"
 export OLLAMA_HOST="127.0.0.1:$PORT"               # only reachable from this machine and your tunnel
 export OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-4}"   # one per race lane
