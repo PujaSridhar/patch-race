@@ -5,3 +5,6 @@ __pycache__/
 bench-results.json
 *.egg-info/
 .venv/
+patchrace-study-*.out
+patchrace-study-ollama-*.log
+patchrace-ollama-*.out

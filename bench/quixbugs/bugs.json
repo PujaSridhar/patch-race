@@ -1,0 +1,236 @@
+[
+ {
+  "id": "quixbugs/bitcount",
+  "path": "bench/quixbugs/bitcount",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/breadth_first_search",
+  "path": "bench/quixbugs/breadth_first_search",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/bucketsort",
+  "path": "bench/quixbugs/bucketsort",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/depth_first_search",
+  "path": "bench/quixbugs/depth_first_search",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/find_first_in_sorted",
+  "path": "bench/quixbugs/find_first_in_sorted",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/find_in_sorted",
+  "path": "bench/quixbugs/find_in_sorted",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/flatten",
+  "path": "bench/quixbugs/flatten",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/gcd",
+  "path": "bench/quixbugs/gcd",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/get_factors",
+  "path": "bench/quixbugs/get_factors",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/hanoi",
+  "path": "bench/quixbugs/hanoi",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/is_valid_parenthesization",
+  "path": "bench/quixbugs/is_valid_parenthesization",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/kheapsort",
+  "path": "bench/quixbugs/kheapsort",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/knapsack",
+  "path": "bench/quixbugs/knapsack",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/kth",
+  "path": "bench/quixbugs/kth",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/lcs_length",
+  "path": "bench/quixbugs/lcs_length",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/levenshtein",
+  "path": "bench/quixbugs/levenshtein",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/lis",
+  "path": "bench/quixbugs/lis",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/longest_common_subsequence",
+  "path": "bench/quixbugs/longest_common_subsequence",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/max_sublist_sum",
+  "path": "bench/quixbugs/max_sublist_sum",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/mergesort",
+  "path": "bench/quixbugs/mergesort",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/minimum_spanning_tree",
+  "path": "bench/quixbugs/minimum_spanning_tree",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/next_palindrome",
+  "path": "bench/quixbugs/next_palindrome",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/next_permutation",
+  "path": "bench/quixbugs/next_permutation",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/pascal",
+  "path": "bench/quixbugs/pascal",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/possible_change",
+  "path": "bench/quixbugs/possible_change",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/powerset",
+  "path": "bench/quixbugs/powerset",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/quicksort",
+  "path": "bench/quixbugs/quicksort",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/reverse_linked_list",
+  "path": "bench/quixbugs/reverse_linked_list",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/rpn_eval",
+  "path": "bench/quixbugs/rpn_eval",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/shortest_path_length",
+  "path": "bench/quixbugs/shortest_path_length",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/shortest_path_lengths",
+  "path": "bench/quixbugs/shortest_path_lengths",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/shortest_paths",
+  "path": "bench/quixbugs/shortest_paths",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/shunting_yard",
+  "path": "bench/quixbugs/shunting_yard",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/sieve",
+  "path": "bench/quixbugs/sieve",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/sqrt",
+  "path": "bench/quixbugs/sqrt",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/subsequences",
+  "path": "bench/quixbugs/subsequences",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/to_base",
+  "path": "bench/quixbugs/to_base",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/topological_ordering",
+  "path": "bench/quixbugs/topological_ordering",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ },
+ {
+  "id": "quixbugs/wrap",
+  "path": "bench/quixbugs/wrap",
+  "test": "python3 -m unittest",
+  "set": "quixbugs"
+ }
+]
