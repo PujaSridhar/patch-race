@@ -159,7 +159,7 @@ saves the runs to `bench-results.json`. The `--lanes 1` run is the one-attempt-a
 |---|---|---|
 | qwen2.5-coder:7b on a Mac laptop (Ollama), 2 lanes | `quick_cart` | green in 19.7 s, round 1, 198 tokens |
 | qwen2.5-coder:7b on a Mac laptop (Ollama), 2 lanes | `inr_invoice` | no fix in 3 rounds; the model repeated the same wrong answer, so this one needs a bigger model |
-| qwen2.5-coder:14b on a university GPU (RTX A4500, Ollama), 4 lanes | `inr_invoice` | no fix in 3 rounds, 207 s; about 23 tokens/s per lane. The 4 lanes together took 207 s against 821 s back to back. Lanes changed the grouping but misplaced the commas (`₹10,03,00.00` for `₹1,00,300.00`) |
+| qwen2.5-coder:14b on a university GPU (RTX A4500, Ollama), 4 lanes | `inr_invoice` | no fix in 3 rounds (207 s) or 6 rounds (199 s, model already loaded); about 23 tokens/s per lane. The 4 lanes together took 207 s against 821 s back to back. Lanes kept grouping every digit in twos (`₹10,03,00.00` for `₹1,00,300.00`) |
 
 Single runs so far; `scripts/bench.py` gives success rates over several runs. The rupee demo is the
 hard one: Indian lakh/crore grouping trips up both local models so far.

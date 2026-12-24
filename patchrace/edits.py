@@ -118,7 +118,7 @@ def _find(haystack: str, needle: str) -> tuple[int, int] | None:
 def apply_edits(root: str, edits: list[Edit]) -> list[str]:
     """Apply edits inside root. Returns the list of changed files. Raises EditError."""
     if not edits:
-        raise EditError("no SEARCH/REPLACE blocks found in the answer")
+        raise EditError("no code edits found in the answer (no FILE: block or SEARCH/REPLACE block)")
     changed = []
     for e in edits:
         if is_protected(e.path):
