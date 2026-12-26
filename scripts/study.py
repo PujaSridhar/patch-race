@@ -104,6 +104,9 @@ def race_one(client, bug, model, lanes, args):
 
 
 def summary(out):
+    if not os.path.exists(out):
+        print(f"No results yet: {out} doesn't exist. Start a run with: sbatch scripts/study.sbatch")
+        return
     rows = {}
     with open(out) as f:
         for line in f:
